@@ -33,6 +33,11 @@ type Driver interface {
 
 var ErrNotFound = errors.New("storage: part not found")
 
+// ErrUndeletable：存储端不让删这些分块了。Telegram 只让 Bot 删 48 小时以内发的消息
+// （官方限制，管理员 Bot 也一样），回收站放满 30 天再删时一定会碰到。
+// 分块是用文件自己的密钥加密的，密钥只在数据库里：删掉文件记录以后，留在频道里的分块谁也读不出来。
+var ErrUndeletable = errors.New("storage: parts can no longer be deleted")
+
 // Object 是存储端实际存在的一个分块，用于对账。
 type Object struct {
 	Location

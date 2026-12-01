@@ -141,8 +141,9 @@ func TestScrubAndTrashExpiry(t *testing.T) {
 	if _, err := store.Get(ctx, userID, oldF.ID); !errors.Is(err, meta.ErrNotFound) {
 		t.Fatalf("expired item still there: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(primaryDir, strconv.FormatInt(oldParts[0].MessageID, 10))); !os.IsNotExist(err) {
-		t.Fatal("expired item's parts must be deleted")
+	// 存储端的分块留着（永久删除只是从目录里拿掉，以后还能找回，见 purged_test.go）
+	if _, err := os.Stat(filepath.Join(primaryDir, strconv.FormatInt(oldParts[0].MessageID, 10))); err != nil {
+		t.Fatalf("expired item's parts must stay in storage: %v", err)
 	}
 	if _, err := store.Get(ctx, userID, newF.ID); err != nil {
 		t.Fatalf("recently trashed item must stay: %v", err)

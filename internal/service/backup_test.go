@@ -140,13 +140,13 @@ func TestBackupIntegration(t *testing.T) {
 		t.Fatal("tampered part must not be marked as backed up")
 	}
 
-	// 6. 永久删除同时删除备份
+	// 6. 永久删除不删备份（也不删主存储）：只从目录里拿掉，以后还能找回
 	before := countFiles(t, backupDir)
 	if err := svc.Purge(ctx, userID, fresh.ID); err != nil {
 		t.Fatal(err)
 	}
-	if after := countFiles(t, backupDir); after != before-len(parts) {
-		t.Fatalf("backup files after purge: %d, want %d", after, before-len(parts))
+	if after := countFiles(t, backupDir); after != before {
+		t.Fatalf("backup files after purge: %d, want %d (kept)", after, before)
 	}
 
 	// 7. 主存储和备份一起写；主存储写到一半失败：上传失败，两边已经写进去的分块都删掉

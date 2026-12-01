@@ -102,7 +102,9 @@ make run
 | `PUT` / `POST` | `/u/{token}/{文件名}`、`/u/{token}` | 不需要认证：`curl -T 文件 https://…/u/<token>/`；`curl -F file=@a -F file=@b https://…/u/<token>`（multipart，可以多个）；或原始请求体 + `?name=` → `201 {"files":[{"name","size","mime","sha256"}]}`。同名改名“名字 (2)”，不覆盖 |
 | `GET` | `/api/maintenance/activity` | 正在进行的上传数、多久没有上传了（部署前用，见“线上部署”） |
 | `PATCH` | `/api/files/{id}` | 只放要改的：`{"name"}` 重命名、`{"parent_id"}` 移动（`null` 是根目录）、`{"private": true}` 文件夹设为私密；重名 409，文件夹移进自己里面 / 文件设私密 400 |
-| `DELETE` | `/api/files/{id}[?permanent=1]` | 移入回收站；`permanent=1` 永久删除文件（同时删除频道消息）；文件夹要先在回收站里，连同里面的文件一起删 |
+| `DELETE` | `/api/files/{id}[?permanent=1]` | 移入回收站；`permanent=1` 永久删除文件（只从目录里拿掉，频道消息不删，见下面「已永久删除的」）；文件夹要先在回收站里，连同里面的文件一起删 |
+| `GET` | `/api/purged?limit=&cursor=` | 已永久删除的文件（频道里的数据还在），最近删的在前 |
+| `POST` | `/api/purged/{id}/restore` | 找回：放回原来的文件夹（不在了放根目录），重名加「(恢复)」 |
 | `POST` | `/api/files/{id}/restore` | 从回收站放回原处（原来的文件夹也删了时放回根目录；原处有同名的 409） |
 | `GET` | `/api/trash` | 回收站：单独删掉的条目，最近删的在前 |
 | `GET` | `/api/stats[?folder=id]` | 整个网盘（或一个文件夹里，连同子文件夹）的文件数、照片 / 视频 / 其他、大小、已双备份的文件数 |
@@ -169,6 +171,9 @@ curl -H "$T" -H "Range: bytes=0-1048575" "http://localhost:8080/api/files/<id>/c
   只能往一个文件夹里传（默认根目录的“AI 上传”，也可以选当前文件夹），可以设有效期，随时撤销；列表里能看到每个链接传过多少。
 - **添加到主屏幕**（`manifest.webmanifest`、`icons/`）：Safari 分享 → 添加到主屏幕，像 App 一样全屏打开。头像菜单里有说明。
 - 回收站里的东西放满 30 天自动永久删除（`PurgeExpiredTrash`，每小时看一次）。
+- **永久删除不删 Telegram 里的数据**：只从目录里拿掉，记录（含包裹后的文件密钥）和分块位置挪进 `purged_files`，
+  网页「回收站 → 已永久删除的…」里能找回。一是要删掉以后还能找回来；二是 Telegram 只让 Bot 删 48 小时以内的消息
+  （`MESSAGE_DELETE_FORBIDDEN`，管理员 Bot 也一样），放满 30 天再删本来就删不掉。对账删残块时也不会动这些分块。
 
 上传 2 个并发，网络中断或服务端出错（多为 Telegram 限流）时自动重试 3 次。
 **16MB 以上的文件断点续传**（`/api/uploads`，`internal/service/resumable.go`）：每段 8MB 一个请求，服务端收到的数据加密后攒在临时文件里，
@@ -285,7 +290,7 @@ make test-integration   # 含 PostgreSQL 集成测试（需要 make db）
   主频道写失败时备份里已写的这块也删掉）；
 - 下载时主频道读不到（消息被删、频道不可用等）自动改读备份；
 - 后台任务每隔一段时间把还没有备份的分块（包括启用前上传的旧文件）从主频道复制过去，并用 sha256 校验；
-- 永久删除时两边一起删；
+- 永久删除时两边都不删（只从目录里拿掉，可以找回）；
 - `GET /api/backup/status` 查看进度：`{"enabled":true,"parts":120,"backed_up":118,...}`。
 
 备份频道连不上时服务照常运行（只用主频道），原因写在日志和状态接口的 `error` 字段里。

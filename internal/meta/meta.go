@@ -174,10 +174,12 @@ func (s *Store) AllParts(ctx context.Context) ([]Part, []string, error) {
 	return parts, statuses, rows.Err()
 }
 
-// FileExists 报告某个 ID 的文件记录是否存在（任何状态）。
+// FileExists 报告某个 ID 的文件记录是否存在（任何状态，包括永久删除了、还能恢复的）。
+// 对账删残块靠它：永久删除的文件，分块还留着等恢复，不能当残块删掉。
 func (s *Store) FileExists(ctx context.Context, id uuid.UUID) (bool, error) {
 	var ok bool
-	err := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM files WHERE id = $1)`, id).Scan(&ok)
+	err := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM files WHERE id = $1)
+		OR EXISTS (SELECT 1 FROM purged_files WHERE id = $1)`, id).Scan(&ok)
 	return ok, err
 }
 

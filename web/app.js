@@ -3271,7 +3271,7 @@ async function renderTrash() {
       }
     });
     purge.addEventListener("click", async () => {
-      if (!confirm(`永久删除“${f.name}”？${f.type === "folder" ? "里面的文件也会一起删掉。" : ""}两个 Telegram 频道里的数据都会删除，无法恢复。`)) return;
+      if (!confirm(`永久删除“${f.name}”？${f.type === "folder" ? "里面的文件也会一起删掉。" : ""}目录里就看不到了；Telegram 频道里的数据还留着，在「已永久删除的」里能找回。`)) return;
       setButtonBusy(purge, true);
       try {
         await request("DELETE", `/api/files/${f.id}?permanent=1`);
@@ -3297,6 +3297,60 @@ async function renderTrash() {
   }));
   updateTrashBar();
 }
+
+// ---------- 已永久删除的：目录里没有了，频道里的数据还在，可以找回 ----------
+
+let purgedCursor = null;
+
+async function openPurged() {
+  if ($("#trash-dlg").open) $("#trash-dlg").close(); // 两个对话框叠着看不清，换过去
+  const dlg = $("#purged-dlg");
+  if (!dlg.open) dlg.showModal();
+  purgedCursor = null;
+  $("#purged-list").replaceChildren(mk("li", { className: "hint", textContent: "正在读取…" }));
+  await renderPurged(false);
+}
+
+async function renderPurged(more) {
+  const list = $("#purged-list");
+  let res;
+  try {
+    res = await request("GET", "/api/purged?limit=100" + (more && purgedCursor ? `&cursor=${purgedCursor}` : ""));
+  } catch (err) {
+    list.replaceChildren(mk("li", { className: "error", textContent: err.message }));
+    return;
+  }
+  const items = res.items || [];
+  purgedCursor = res.next_cursor || null;
+  $("#purged-more").hidden = !purgedCursor;
+  const rows = items.map((f) => {
+    const back = mk("button", { type: "button", className: "small" }, icon("restore"), "找回");
+    back.addEventListener("click", async () => {
+      setButtonBusy(back, true);
+      try {
+        const got = await request("POST", `/api/purged/${f.id}/restore`);
+        toast(got.name === f.name ? `已找回“${f.name}”` : `已找回，改名为“${got.name}”（原处有同名的）`);
+        li.remove();
+        if (!list.children.length) list.replaceChildren(mk("li", { className: "empty", textContent: "没有永久删除的文件" }));
+        load();
+        refreshBackup();
+      } catch (err) { setButtonBusy(back, false); fail(err); }
+    });
+    const meta = `删除于 ${relTime(f.purged_at)} · ${formatSize(f.size)} · 原来在 ${f.path || "/"}`;
+    const li = mk("li", { className: "trash-item" }, icon(fileIcon({ type: "file", name: f.name, mime: f.mime }), "ic lead"),
+      mk("div", { className: "info" }, mk("b", { textContent: f.name }), mk("small", { textContent: meta })),
+      mk("div", { className: "acts" }, back));
+    return li;
+  });
+  if (!more) {
+    list.replaceChildren(...(rows.length ? rows : [mk("li", { className: "empty", textContent: "没有永久删除的文件" })]));
+  } else {
+    list.append(...rows);
+  }
+}
+
+$("#purged-open").addEventListener("click", () => openPurged());
+$("#purged-more").addEventListener("click", () => renderPurged(true));
 
 $("#trash-sel-all").addEventListener("click", () => {
   const all = trashSel.size !== trashShown.length;
@@ -3324,7 +3378,7 @@ $("#trash-restore-sel").addEventListener("click", async () => {
 $("#trash-purge-sel").addEventListener("click", async () => {
   const picked = [...trashSel.values()];
   if (!picked.length) return;
-  if (!confirm(`永久删除选中的 ${picked.length} 项？两个 Telegram 频道里的数据都会删除，无法恢复。`)) return;
+  if (!confirm(`永久删除选中的 ${picked.length} 项？目录里就看不到了；Telegram 频道里的数据还留着，在「已永久删除的」里能找回。`)) return;
   const btn = $("#trash-purge-sel");
   setButtonBusy(btn, true);
   let done = 0, stop = null;
@@ -3343,7 +3397,7 @@ $("#trash-empty").addEventListener("click", async () => {
   const btn = $("#trash-empty");
   let items;
   try { items = (await request("GET", "/api/trash")).items || []; } catch (err) { fail(err); return; }
-  if (!items.length || !confirm(`永久删除回收站里的 ${items.length} 项？两个 Telegram 频道里的数据都会删除，无法恢复。`)) return;
+  if (!items.length || !confirm(`永久删除回收站里的 ${items.length} 项？目录里就看不到了；Telegram 频道里的数据还留着，在「已永久删除的」里能找回。`)) return;
   btn.disabled = true;
   let done = 0;
   for (const f of items) {

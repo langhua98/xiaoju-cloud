@@ -524,29 +524,18 @@ func (s *Service) purgeFolder(ctx context.Context, userID uuid.UUID, folder *met
 	return s.store.DeleteRow(ctx, folder.ID)
 }
 
+// purgeFile 永久删除一个文件：只从目录里删掉，存储端（主频道、备份频道）的分块不删。
+// 记录、文件密钥和分块位置挪进 purged_files，以后还能恢复（RestorePurged）。
+// Telegram 本来也只让 Bot 删 48 小时以内的消息，回收站放满 30 天再删时一定删不掉。
 func (s *Service) purgeFile(ctx context.Context, f *meta.File) error {
-	parts, err := s.store.ListParts(ctx, f.ID)
-	if err != nil {
-		return err
-	}
-	locs := make([]storage.Location, 0, len(parts))
-	var backupLocs []storage.Location
-	for i := range parts {
-		p := &parts[i]
-		locs = append(locs, storage.Location{ChannelID: p.ChannelID, MessageID: p.MessageID})
-		if p.HasBackup() {
-			backupLocs = append(backupLocs, backupLocation(p))
-		}
-	}
-	if err := s.driver.Delete(ctx, locs); err != nil {
+	if err := s.store.ArchiveFile(ctx, f.ID); err != nil {
 		return err
 	}
 	s.previews.forget(f.ID)
-	// 备份删除失败只记录日志：主存储已删，不能因为备份端的问题让文件“删不掉”
-	if s.backup != nil && len(backupLocs) > 0 {
-		if err := s.backup.Delete(ctx, backupLocs); err != nil {
-			s.log.Warn("delete backup parts failed", "file", f.ID, "err", err)
-		}
-	}
-	return s.store.DeleteRow(ctx, f.ID)
+	return nil
+}
+
+// RestorePurged 把永久删除的文件放回目录（原来的文件夹还在就放回去，不在了放根目录）。
+func (s *Service) RestorePurged(ctx context.Context, userID, id uuid.UUID) (*meta.File, error) {
+	return s.store.RestorePurged(ctx, userID, id)
 }
