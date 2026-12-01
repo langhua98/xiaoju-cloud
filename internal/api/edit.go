@@ -72,6 +72,31 @@ func (s *Server) restoreFile(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, f)
 }
 
+// GET /api/purged?limit=&cursor=：永久删除了的文件（存储端的数据还在，可以恢复），最近删的在前。
+func (s *Server) listPurged(w http.ResponseWriter, r *http.Request) {
+	limit, offset := page(r)
+	items, err := s.svc.Store().ListPurged(r.Context(), s.userID, limit, offset)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "next_cursor": nextCursor(offset, limit, len(items))})
+}
+
+// POST /api/purged/{id}/restore：把永久删除的文件放回目录（原来的文件夹不在了放根目录，重名加「(恢复)」）。
+func (s *Server) restorePurged(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	f, err := s.svc.RestorePurged(r.Context(), s.userID, id)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, f)
+}
+
 // GET /api/trash：回收站里的条目（最近删的在前）。永久删除用 DELETE /api/files/{id}?permanent=1。
 func (s *Server) listTrash(w http.ResponseWriter, r *http.Request) {
 	items, err := s.svc.Store().ListTrash(r.Context(), s.userID)

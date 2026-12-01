@@ -157,6 +157,8 @@ func (s *Server) Handler() http.Handler {
 	files("PATCH /api/files/{id}", s.patchFile)
 	files("POST /api/files/{id}/restore", s.restoreFile)
 	files("GET /api/trash", s.listTrash)
+	files("GET /api/purged", s.listPurged)
+	files("POST /api/purged/{id}/restore", s.restorePurged)
 	files("GET /api/auth/passkeys", s.listPasskeys)
 	files("DELETE /api/auth/passkeys/{id}", s.deletePasskey)
 	files("POST /api/auth/passkeys/add-code", s.newAddCode)

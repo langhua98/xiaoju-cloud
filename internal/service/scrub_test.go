@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -142,38 +141,11 @@ func TestScrubAndTrashExpiry(t *testing.T) {
 	if _, err := store.Get(ctx, userID, oldF.ID); !errors.Is(err, meta.ErrNotFound) {
 		t.Fatalf("expired item still there: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(primaryDir, strconv.FormatInt(oldParts[0].MessageID, 10))); !os.IsNotExist(err) {
-		t.Fatal("expired item's parts must be deleted")
+	// 存储端的分块留着（永久删除只是从目录里拿掉，以后还能找回，见 purged_test.go）
+	if _, err := os.Stat(filepath.Join(primaryDir, strconv.FormatInt(oldParts[0].MessageID, 10))); err != nil {
+		t.Fatalf("expired item's parts must stay in storage: %v", err)
 	}
 	if _, err := store.Get(ctx, userID, newF.ID); err != nil {
 		t.Fatalf("recently trashed item must stay: %v", err)
 	}
-
-	// Telegram 不让 Bot 删 48 小时以前的消息：照样删掉记录（密钥跟着没了），不再每轮都报错
-	oldF2, _ := svc.Upload(ctx, UploadRequest{UserID: userID, Name: "old2.bin", Body: bytes.NewReader(randBytes(1500))})
-	store.Trash(ctx, userID, oldF2.ID)
-	pool.Exec(ctx, `UPDATE files SET trashed_at = now() - interval '31 days' WHERE id = $1`, oldF2.ID)
-	// 网络问题：记录留着，下次再试
-	down := New(store, deleteFails{primary, errors.New("connection reset")}, opts)
-	if n, err := down.PurgeExpiredTrash(ctx); err != nil || n != 0 {
-		t.Fatalf("purge with storage down: %d %v", n, err)
-	}
-	if _, err := store.Get(ctx, userID, oldF2.ID); err != nil {
-		t.Fatalf("record must stay when the delete may work later: %v", err)
-	}
-	refused := New(store, deleteFails{primary, fmt.Errorf("%w: MESSAGE_DELETE_FORBIDDEN", storage.ErrUndeletable)}, opts)
-	if n, err := refused.PurgeExpiredTrash(ctx); err != nil || n != 1 {
-		t.Fatalf("purge when storage refuses: %d %v", n, err)
-	}
-	if _, err := store.Get(ctx, userID, oldF2.ID); !errors.Is(err, meta.ErrNotFound) {
-		t.Fatalf("record must be deleted when storage refuses: %v", err)
-	}
 }
-
-// deleteFails 删分块时报 err。
-type deleteFails struct {
-	storage.Driver
-	err error
-}
-
-func (d deleteFails) Delete(context.Context, []storage.Location) error { return d.err }
