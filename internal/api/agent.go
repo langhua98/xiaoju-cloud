@@ -156,12 +156,23 @@ func newAgentSecret() string {
 }
 
 // agentTokenFrom 取请求里的 agent 令牌：X-Xiaoju-Agent，或 Authorization: Bearer xa_…（不接受放在网址里）。
+// 网页（浏览器）开 WebSocket 不能自己加请求头，只能带子协议：new WebSocket(url, ["xiaoju", "xa_…"])，
+// 所以 WebSocket 握手时也认 Sec-WebSocket-Protocol 里 xa_ 开头的那一项（网页版云控看实时画面用）。
 func agentTokenFrom(r *http.Request) string {
 	if t := strings.TrimSpace(r.Header.Get("X-Xiaoju-Agent")); t != "" {
 		return t
 	}
 	if t, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok && strings.HasPrefix(t, agentTokenPrefix) {
 		return strings.TrimSpace(t)
+	}
+	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		for _, h := range r.Header.Values("Sec-WebSocket-Protocol") {
+			for _, p := range strings.Split(h, ",") {
+				if p = strings.TrimSpace(p); strings.HasPrefix(p, agentTokenPrefix) {
+					return p
+				}
+			}
+		}
 	}
 	return ""
 }

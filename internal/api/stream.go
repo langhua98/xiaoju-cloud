@@ -334,7 +334,14 @@ func (s *Server) streamWS(w http.ResponseWriter, r *http.Request) {
 
 // serve 接上一条直播连接（已经验过身份）。家里电脑的 /api/agent/v1/stream 和中转的 /live 都用它（见 live_relay.go）。
 func (h *streamHub) serve(w http.ResponseWriter, r *http.Request, name string, pub, ack bool, window int) {
-	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled})
+	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+		CompressionMode: websocket.CompressionDisabled,
+		// 网页版云控（GitHub Pages 上）跨域来看：身份靠请求头 / 子协议里的令牌或中转的签名通行证，不靠 Cookie，
+		// 别的网站拿不到这些，所以不用按 Origin 拦（库默认只许同域名的网页连）。
+		InsecureSkipVerify: true,
+		// 网页带令牌时同时带 "xiaoju" 子协议，服务端要回选一个，浏览器才认这条连接
+		Subprotocols: []string{"xiaoju"},
+	})
 	if err != nil {
 		return // Accept 已经回了错误
 	}
