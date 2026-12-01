@@ -1,6 +1,7 @@
 // Package thumb 生成照片、视频的缩略图（相册网格用）：正方形、居中裁剪的 JPEG。
 //
 // 照片用 libvips 的 vips 命令（认得 iPhone 的 HEIC，按 EXIF 方向转正，转成 sRGB），视频用 ffmpeg 截第一帧。
+// vips 解不开 HEIC（Windows 版没有 HEVC 解码器）或者没装 vips 时，HEIC 交给 ffmpeg 一块块解了拼起来（heic.go）。
 // 没装 vips 时 JPEG、PNG、WebP、GIF 也用 ffmpeg；两个都没装就不生成，网页显示图标。
 //
 // 文件可能来自不需要认证的批量上传接口，所以先按文件开头的字节认格式，只把认得的格式交给外部程序，
@@ -88,7 +89,9 @@ func (g *Generator) Supported(mimeType string) bool {
 	switch mimeType {
 	case "image/jpeg", "image/png", "image/gif", "image/webp":
 		return g.vips != "" || g.ffmpeg != ""
-	case "image/heic", "image/heif", "image/avif":
+	case "image/heic", "image/heif":
+		return g.vips != "" || g.ffmpeg != "" // vips 解不开（Windows 版没有 HEVC 解码器）时用 ffmpeg，见 heic.go
+	case "image/avif":
 		return g.vips != ""
 	case "video/mp4", "video/quicktime", "video/x-m4v", "video/3gpp", "video/webm", "video/x-matroska":
 		return g.ffmpeg != ""
@@ -149,7 +152,8 @@ func (g *Generator) copyImage(rd io.ReadSeeker, ext string) (path string, size i
 
 func (g *Generator) image(ctx context.Context, rd io.ReadSeekCloser, ext, typ string) (*Result, error) {
 	demuxer := ffmpegImage[typ]
-	if g.vips == "" && (g.ffmpeg == "" || demuxer == "") {
+	heic := isHEIC(typ) && g.ffmpeg != ""
+	if g.vips == "" && (g.ffmpeg == "" || demuxer == "") && !heic {
 		return nil, ErrNoThumbnail
 	}
 	path, size, err := g.copyImage(rd, ext)
@@ -171,12 +175,23 @@ func (g *Generator) image(ctx context.Context, rd io.ReadSeekCloser, ext, typ st
 		s := strconv.Itoa(Size)
 		_, err := run(ctx, g.vips, "thumbnail", path, fmt.Sprintf("%s[Q=%d,strip]", out, quality), s,
 			"--height", s, "--crop", "centre", "--export-profile", "srgb")
-		if err != nil {
+		if err == nil {
+			b, rerr := os.ReadFile(out)
+			if rerr != nil || len(b) == 0 {
+				err = fmt.Errorf("%w: vips wrote no output", ErrNoThumbnail)
+			} else {
+				return &Result{JPEG: b, Taken: taken}, nil
+			}
+		}
+		if !heic || ctx.Err() != nil {
 			return nil, err
 		}
-		b, err := os.ReadFile(out)
-		if err != nil || len(b) == 0 {
-			return nil, fmt.Errorf("%w: vips wrote no output", ErrNoThumbnail)
+	}
+	if heic {
+		s := strconv.Itoa(Size)
+		b, err := g.heicFFmpeg(ctx, path, "scale="+s+":"+s+":force_original_aspect_ratio=increase,crop="+s+":"+s, "4")
+		if err != nil {
+			return nil, err
 		}
 		return &Result{JPEG: b, Taken: taken}, nil
 	}
@@ -226,7 +241,8 @@ func (g *Generator) Preview(ctx context.Context, src Source) ([]byte, error) {
 	}
 	defer rd.Close()
 	demuxer := ffmpegImage[typ]
-	if !strings.HasPrefix(typ, "image/") || g.vips == "" && (g.ffmpeg == "" || demuxer == "") {
+	heic := isHEIC(typ) && g.ffmpeg != ""
+	if !strings.HasPrefix(typ, "image/") || g.vips == "" && (g.ffmpeg == "" || demuxer == "") && !heic {
 		return nil, ErrNoThumbnail
 	}
 	path, _, err := g.copyImage(rd, ext)
@@ -240,15 +256,22 @@ func (g *Generator) Preview(ctx context.Context, src Source) ([]byte, error) {
 	if g.vips != "" {
 		out := path + ".jpg"
 		defer os.Remove(out)
-		if _, err := run(ctx, g.vips, "thumbnail", path, out+"[Q=82,strip]", s, "--height", s, "--size", "down",
-			"--export-profile", "srgb"); err != nil {
+		_, err := run(ctx, g.vips, "thumbnail", path, out+"[Q=82,strip]", s, "--height", s, "--size", "down",
+			"--export-profile", "srgb")
+		if err == nil {
+			b, rerr := os.ReadFile(out)
+			if rerr != nil || len(b) == 0 {
+				err = fmt.Errorf("%w: vips wrote no output", ErrNoThumbnail)
+			} else {
+				return b, nil
+			}
+		}
+		if !heic || ctx.Err() != nil {
 			return nil, err
 		}
-		b, err := os.ReadFile(out)
-		if err != nil || len(b) == 0 {
-			return nil, fmt.Errorf("%w: vips wrote no output", ErrNoThumbnail)
-		}
-		return b, nil
+	}
+	if heic {
+		return g.heicFFmpeg(ctx, path, fmt.Sprintf("scale=w='min(%s,iw)':h='min(%s,ih)':force_original_aspect_ratio=decrease", s, s), "3")
 	}
 	out, err := run(ctx, g.ffmpeg, append([]string{"-nostdin", "-v", "error", "-protocol_whitelist", "file", "-f", demuxer, "-i", path},
 		previewArgs()...)...)

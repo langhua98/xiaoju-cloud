@@ -332,6 +332,20 @@ func TestSyncWithoutSHA256AndRevoked(t *testing.T) {
 	if !bytes.Equal([]byte(e.xData("a.txt")), []byte("hello")) {
 		t.Fatal("file changed")
 	}
+	// 之后每一轮都不再问谷歌、不再报错（以前日志每两分钟一条）
+	if err := e.s.SyncOnce(e.ctx); err != nil {
+		t.Fatalf("revoked account should be skipped quietly, got %v", err)
+	}
+	// 重新连接以后接着同步
+	sealed, _ = e.s.SealRefresh("good")
+	_ = e.store.SaveGDriveAccount(e.ctx, e.user, "me@example.com", sealed)
+	e.d.put(e.groot, "b.txt", "again")
+	if err := e.s.SyncOnce(e.ctx); err != nil {
+		t.Fatalf("sync after reconnect: %v", err)
+	}
+	if got := e.xData("b.txt"); got != "again" {
+		t.Fatalf("after reconnect b.txt = %q", got)
+	}
 }
 
 func TestNames(t *testing.T) {
