@@ -122,6 +122,7 @@ func (s *Service) makeThumbnail(f *meta.File) ([]byte, error) {
 	if errors.Is(err, thumb.ErrNoThumbnail) {
 		t.failed.Store(f.ID, struct{}{})
 		s.log.Info("no thumbnail for file", "file", f.ID, "mime", f.Mime, "reason", err)
+		s.checkComplete(ctx, f)
 		return nil, err
 	}
 	if err != nil {
@@ -217,4 +218,21 @@ func (s *Service) BackfillThumbnails(ctx context.Context) {
 // ThumbnailDurations 返回这些文件中已生成缩略图的视频时长（照片为 0）。
 func (s *Service) ThumbnailDurations(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]time.Duration, error) {
 	return s.store.ThumbnailDurations(ctx, ids)
+}
+
+// checkComplete：缩略图做不出来时看一眼存储里的分块加起来够不够文件大小。
+// 视频只存了前一段（上传断了）时，ffmpeg 报的是「moov atom not found」，看不出是文件不完整；这里直接写进日志。
+func (s *Service) checkComplete(ctx context.Context, f *meta.File) {
+	parts, err := s.store.ListParts(ctx, f.ID)
+	if err != nil {
+		return
+	}
+	var stored int64
+	for _, p := range parts {
+		stored += p.Size
+	}
+	if stored != f.Size {
+		s.log.Warn("file is incomplete in storage: re-upload it", "file", f.ID, "name", f.Name,
+			"size", f.Size, "stored", stored, "parts", len(parts))
+	}
 }
