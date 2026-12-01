@@ -539,12 +539,16 @@ func (s *Service) purgeFile(ctx context.Context, f *meta.File) error {
 		}
 	}
 	if err := s.driver.Delete(ctx, locs); err != nil {
-		return err
+		if !errors.Is(err, storage.ErrUndeletable) {
+			return err
+		}
+		// Telegram 不让删超过 48 小时的消息：照样删掉记录。文件密钥跟着没了，留下的分块读不出来。
+		s.log.Info("storage kept old parts of a deleted file; they are unreadable without its key", "file", f.ID, "parts", len(locs))
 	}
 	s.previews.forget(f.ID)
 	// 备份删除失败只记录日志：主存储已删，不能因为备份端的问题让文件“删不掉”
 	if s.backup != nil && len(backupLocs) > 0 {
-		if err := s.backup.Delete(ctx, backupLocs); err != nil {
+		if err := s.backup.Delete(ctx, backupLocs); err != nil && !errors.Is(err, storage.ErrUndeletable) {
 			s.log.Warn("delete backup parts failed", "file", f.ID, "err", err)
 		}
 	}

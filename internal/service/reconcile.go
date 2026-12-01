@@ -285,6 +285,9 @@ func (s *Service) deleteOrphans(ctx context.Context, d storage.Driver, rep *Chan
 	}
 	if err := d.Delete(ctx, locs); err != nil {
 		rep.DeleteSkipped = "delete failed: " + err.Error()
+		if errors.Is(err, storage.ErrUndeletable) {
+			rep.DeleteSkipped = "Telegram only lets bots delete messages from the last 48 hours; these parts stay but cannot be read without their file keys"
+		}
 		return
 	}
 	rep.Deleted = len(locs)
@@ -356,13 +359,13 @@ func (s *Service) discardUpload(ctx context.Context, id uuid.UUID) error {
 		}
 	}
 	if len(locs) > 0 {
-		if err := s.driver.Delete(ctx, locs); err != nil {
+		if err := s.driver.Delete(ctx, locs); err != nil && !errors.Is(err, storage.ErrUndeletable) {
 			s.log.Warn("discard upload: delete parts", "file", id, "err", err)
 			return errKeepRecord
 		}
 	}
 	if len(backupLocs) > 0 && s.backup != nil {
-		if err := s.backup.Delete(ctx, backupLocs); err != nil {
+		if err := s.backup.Delete(ctx, backupLocs); err != nil && !errors.Is(err, storage.ErrUndeletable) {
 			s.log.Warn("discard upload: delete backup parts", "file", id, "err", err)
 			return errKeepRecord
 		}

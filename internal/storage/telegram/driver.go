@@ -116,11 +116,20 @@ func (d *Driver) Delete(ctx context.Context, locs []storage.Location) error {
 		if _, err := d.api.ChannelsDeleteMessages(ctx, &tg.ChannelsDeleteMessagesRequest{
 			Channel: d.channel, ID: ids[start:end],
 		}); err != nil {
-			return fmt.Errorf("delete messages: %w", err)
+			return deleteError(err)
 		}
 	}
 	d.forget(locs)
 	return nil
+}
+
+// deleteError：MESSAGE_DELETE_FORBIDDEN 是 Bot 只能删 48 小时以内的消息（或者 Bot 没有删除权限），
+// 再试也没用，标成 storage.ErrUndeletable。
+func deleteError(err error) error {
+	if tgerr.Is(err, "MESSAGE_DELETE_FORBIDDEN") {
+		return fmt.Errorf("%w: delete messages: %v", storage.ErrUndeletable, err)
+	}
+	return fmt.Errorf("delete messages: %w", err)
 }
 
 // forget 丢掉这些消息的下载位置缓存（消息删掉了）。
