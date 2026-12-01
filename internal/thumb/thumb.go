@@ -331,6 +331,16 @@ func (g *Generator) ffmpegVideo(ctx context.Context, src Source, typ string, arg
 	ctx, cancel := context.WithTimeout(ctx, videoTimeout)
 	defer cancel()
 
+	// iPhone 视频开头的 hoov（占位的旧索引）当成 free 给 ffmpeg 看，见 hoov.go。
+	// 先看一遍顶层盒子；看不了就照原样交给 ffmpeg，读文件的错误在下面会再报出来。
+	var hoov []int64
+	if demuxer == "mov" {
+		if rd, err := src(ctx); err == nil {
+			hoov, _ = findHoov(rd)
+			rd.Close()
+		}
+	}
+
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
@@ -353,7 +363,11 @@ func (g *Generator) ffmpegVideo(ctx context.Context, src Source, typ string, arg
 				return
 			}
 			defer rd.Close()
-			http.ServeContent(w, r, "", time.Time{}, &errReader{rd, &readErr})
+			var body io.ReadSeeker = rd
+			if len(hoov) > 0 {
+				body = &hoovAsFree{ReadSeeker: rd, at: hoov}
+			}
+			http.ServeContent(w, r, "", time.Time{}, &errReader{body, &readErr})
 		}),
 	}
 	go srv.Serve(ln)
