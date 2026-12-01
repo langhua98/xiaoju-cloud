@@ -593,3 +593,38 @@ func TestStreamWebSocketAckLimitsBytesInFlight(t *testing.T) {
 		t.Fatalf("a fourth big frame went out with 150 KB in flight: %d", b[11])
 	}
 }
+
+// 网页版云控：浏览器从 GitHub Pages 跨域连直播通道，令牌放在子协议里（浏览器不能加请求头）。
+func TestStreamBrowserCrossOrigin(t *testing.T) {
+	ts := streamTestServer(t)
+	u := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/agent/v1/stream?role=sub&room=web"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	h := http.Header{}
+	h.Set("Origin", "https://someone.github.io")
+	c, _, err := websocket.Dial(ctx, u, &websocket.DialOptions{HTTPHeader: h, Subprotocols: []string{"xiaoju", "xa_abc"}})
+	if err != nil {
+		t.Fatalf("cross-origin dial: %v", err)
+	}
+	defer c.CloseNow()
+	if c.Subprotocol() != "xiaoju" {
+		t.Fatalf("subprotocol = %q, want xiaoju", c.Subprotocol())
+	}
+	if m := readText(t, c); m["pub"] != false {
+		t.Fatalf("first message %v", m)
+	}
+}
+
+func TestAgentTokenFromSubprotocol(t *testing.T) {
+	r := httptest.NewRequest("GET", "/api/agent/v1/stream", nil)
+	r.Header.Set("Upgrade", "websocket")
+	r.Header.Set("Sec-WebSocket-Protocol", "xiaoju, xa_secret")
+	if got := agentTokenFrom(r); got != "xa_secret" {
+		t.Fatalf("got %q", got)
+	}
+	// 不是 WebSocket 握手：不认子协议头
+	r.Header.Del("Upgrade")
+	if got := agentTokenFrom(r); got != "" {
+		t.Fatalf("plain request took token from subprotocol header: %q", got)
+	}
+}
