@@ -206,6 +206,11 @@ func (s *Syncer) SyncOnce(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// 授权已经失效（谷歌回过 invalid_grant）：再问也是一样的错，日志每轮都报一条。
+	// 等网页上重新连接（SaveGDriveAccount 会清掉这条错误）再接着同步，这期间不去问谷歌。
+	if acct.Error == revokedMsg {
+		return nil
+	}
 	// 谷歌那边有没有变化：changes 接口从上次的位置往后看。位置在对之前取，同步时自己做的改动下次会再对一遍（什么都不用做）。
 	gChanged, newToken := true, ""
 	if acct.PageToken != "" {
@@ -217,7 +222,7 @@ func (s *Syncer) SyncOnce(ctx context.Context) error {
 	}
 	if err != nil {
 		if errors.Is(err, ErrRevoked) {
-			_ = s.store.SetGDriveAccountError(ctx, s.userID, "谷歌授权失效了，请重新连接谷歌云盘")
+			_ = s.store.SetGDriveAccountError(ctx, s.userID, revokedMsg)
 		}
 		return err
 	}
@@ -282,6 +287,9 @@ func (s *Syncer) SyncOnce(ctx context.Context) error {
 }
 
 var errPaused = errors.New("sync paused")
+
+// revokedMsg 记在账号上：谷歌授权失效了。网页显示它；同步看到它就先不跑，重新连接后清掉。
+const revokedMsg = "谷歌授权失效了，请重新连接谷歌云盘"
 
 func (s *Syncer) pause(ctx context.Context, l *meta.GDriveLink, msg string) error {
 	if err := s.store.SetGDriveLinkPaused(ctx, s.userID, l.ID, true, msg); err != nil {
