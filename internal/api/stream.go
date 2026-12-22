@@ -53,7 +53,8 @@ const (
 	streamGOPFrames     = 150                    // 房间最多记多少帧（关键帧 + 后面的帧）给中途进来的观看端
 	streamGOPBytes      = 4 << 20                // 最多记多少字节
 	streamAudioQueue    = 64                     // 每个观看端最多攒多少包声音（100 ms 一包，约 6 秒）
-	streamAudioGap      = 10 * time.Millisecond  // 声音包最快每 10 ms 一包
+	streamAudioGap      = 10 * time.Millisecond  // 声音包平均最快每 10 ms 一包（见 allowAudio）
+	streamAudioBurst    = streamAudioQueue       // 一下子最多连着来多少包声音
 )
 
 type streamHub struct {
@@ -102,7 +103,7 @@ type streamPeer struct {
 	vsig      chan struct{}      // 有新的 H.264 帧了
 	stop      context.CancelFunc // 推流端被新的推流端顶掉时用来断开它
 	last      time.Time          // 推流端：上一帧转发的时间（限帧率，只在它自己的读循环里用）
-	lastAudio time.Time          // 推流端：上一包声音转发的时间
+	audioUsed time.Time          // 推流端：声音按 streamAudioGap 一包算，已经用到什么时候了（见 allowAudio）
 }
 
 func newStreamPeer() *streamPeer {
@@ -173,6 +174,20 @@ func (p *streamPeer) offer(f []byte) {
 		default:
 		}
 	}
+}
+
+// allowAudio 声音限速：只限平均速度，不看和上一包隔了多久。经外网来的声音常常几包挤在一起到，
+// 按间隔限的话挤在一起的都会被扔掉，对讲就断断续续。一直发得太快（攒够 streamAudioBurst 包）才丢。
+func (p *streamPeer) allowAudio(now time.Time) bool {
+	t := p.audioUsed
+	if t.Before(now) {
+		t = now
+	}
+	if t.Sub(now) > (streamAudioBurst-1)*streamAudioGap {
+		return false
+	}
+	p.audioUsed = t.Add(streamAudioGap)
+	return true
 }
 
 // offerAudio 放一包声音；攒满了（观看端很久没收）丢最旧的一包。
@@ -449,8 +464,7 @@ func (h *streamHub) serve(w http.ResponseWriter, r *http.Request, name string, p
 		}
 		now := time.Now()
 		if len(data) > 0 && data[0] == streamKindAudio {
-			if now.Sub(p.lastAudio) >= streamAudioGap {
-				p.lastAudio = now
+			if p.allowAudio(now) {
 				h.forward(name, p, data)
 			}
 		} else if len(data) > 0 && data[0] == streamKindH264 {

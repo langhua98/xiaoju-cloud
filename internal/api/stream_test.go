@@ -628,3 +628,51 @@ func TestAgentTokenFromSubprotocol(t *testing.T) {
 		t.Fatalf("plain request took token from subprotocol header: %q", got)
 	}
 }
+
+// 经外网来的声音几包挤在一起到，也一包都不能丢；一直发得太快才丢。
+func TestStreamAudioBurst(t *testing.T) {
+	p, now := newStreamPeer(), time.Now()
+	count := func(at time.Time, n int) (ok int) {
+		for i := 0; i < n; i++ {
+			if p.allowAudio(at) {
+				ok++
+			}
+		}
+		return ok
+	}
+	// 20 ms 一包的对讲，每 200 ms 挤成一堆（10 包）到，连着一分钟
+	for i := 0; i < 300; i++ {
+		if got := count(now.Add(time.Duration(i)*200*time.Millisecond), 10); got != 10 {
+			t.Fatalf("burst %d: %d of 10 got through", i, got)
+		}
+	}
+	// 一下子猛发：最多放 streamAudioBurst 包，过 100 ms 再放 10 包
+	now = now.Add(time.Hour)
+	if got := count(now, 1000); got != streamAudioBurst {
+		t.Fatalf("flood: %d got through, want %d", got, streamAudioBurst)
+	}
+	if got := count(now.Add(100*time.Millisecond), 1000); got != 10 {
+		t.Fatalf("after 100 ms: %d got through, want 10", got)
+	}
+}
+
+func TestStreamWebSocketAudioBurst(t *testing.T) {
+	ts := streamTestServer(t)
+	sub := dialStream(t, ts, "talk-burst", "sub")
+	readText(t, sub)
+	pub := dialStream(t, ts, "talk-burst", "pub")
+	const n = 40
+	for i := 0; i < n; i++ {
+		send(t, pub, []byte{streamKindAudio, byte(i)}) // 不停顿，挤在一起
+	}
+	for i := 0; i < n; {
+		typ, b := readMsg(t, sub)
+		if typ != websocket.MessageBinary {
+			continue
+		}
+		if b[1] != byte(i) {
+			t.Fatalf("audio %d: got %d", i, b[1])
+		}
+		i++
+	}
+}
