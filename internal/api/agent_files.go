@@ -230,7 +230,8 @@ func (s *Server) agentSearch(w http.ResponseWriter, r *http.Request) {
 		s.agentFail(w, r, err)
 		return
 	}
-	tq := meta.TreeQuery{Root: idOf(folder), AllowPrivate: a.tok.AllowPrivate, Name: q.Get("q"), Type: q.Get("type"), MimePrefix: q.Get("mime")}
+	tq := meta.TreeQuery{Root: idOf(folder), AllowPrivate: a.tok.AllowPrivate, Name: q.Get("q"), Type: q.Get("type"), MimePrefix: q.Get("mime"),
+		TimeZone: s.loc.String()}
 	if tq.Type != "" && tq.Type != meta.TypeFile && tq.Type != meta.TypeFolder {
 		agentError(w, http.StatusBadRequest, "invalid_type", "type must be file or folder", "")
 		return
@@ -258,6 +259,15 @@ func (s *Server) agentSearch(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	ids := make([]uuid.UUID, len(items))
+	for i, it := range items {
+		ids[i] = it.ID
+	}
+	tagsOf, err := s.svc.Store().TagsOf(r.Context(), ids)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
 	out := make([]agentView, len(items))
 	for i, it := range items {
 		p := it.Path
@@ -265,6 +275,9 @@ func (s *Server) agentSearch(w http.ResponseWriter, r *http.Request) {
 			p = folderPath + it.Path
 		}
 		out[i] = s.viewItem(it.File, p)
+		for _, t := range tagsOf[it.ID] {
+			out[i].Tags = append(out[i].Tags, t.Name)
+		}
 	}
 	s.audit(r.Context(), a, "search", nil, []string{r.URL.RawQuery}, nil, "ok", "", 0)
 	writeJSON(w, http.StatusOK, map[string]any{"items": out, "next_cursor": nextCursor(tq.Offset, tq.Limit, len(out))})

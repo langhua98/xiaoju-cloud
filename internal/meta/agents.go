@@ -9,6 +9,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/langhua98/xiaoju-cloud/internal/tags"
 )
 
 // AI agent 管理网盘用到的表（迁移 0016）：令牌 agent_tokens、每天的用量 agent_usage、审计日志 agent_audit、
@@ -486,7 +488,8 @@ func (s *Store) ChildByName(ctx context.Context, userID uuid.UUID, parent *uuid.
 type TreeQuery struct {
 	Root         *uuid.UUID
 	AllowPrivate bool
-	Name         string // 名字里包含（不分大小写）
+	Name         string // 搜索词：按空格分成几个词，每个词都要在名字、标签或拍摄年月（“2025年10月”）里出现（不分大小写）
+	TimeZone     string // 拍摄年月按哪个时区算（IANA 名字，空时 UTC）
 	Type         string // file | folder
 	MimePrefix   string // 如 "image/"
 	From, To     *time.Time
@@ -517,9 +520,10 @@ func (s *Store) SearchTree(ctx context.Context, userID uuid.UUID, q TreeQuery) (
 	if q.Limit <= 0 || q.Limit > 1000 {
 		q.Limit = 100
 	}
-	like := ""
-	if q.Name != "" {
-		like = "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q.Name) + "%"
+	pats, alts := searchTerms(q.Name)
+	tz := q.TimeZone
+	if tz == "" {
+		tz = "UTC"
 	}
 	var ids []uuid.UUID
 	if q.IDs != nil {
@@ -527,7 +531,12 @@ func (s *Store) SearchTree(ctx context.Context, userID uuid.UUID, q TreeQuery) (
 	}
 	rows, err := s.db.Query(ctx, treeCTE+`
 		SELECT `+prefixed("f", fileColumns)+`, t.path FROM tree t JOIN files f ON f.id = t.id
-		WHERE ($4 = '' OR f.name ILIKE $4) AND ($5 = '' OR f.type = $5) AND ($6 = '' OR f.mime LIKE $6 || '%')
+		WHERE NOT EXISTS (
+		        SELECT 1 FROM unnest($4::text[], $14::text[]) AS q(pat, alt)
+		        WHERE NOT (f.name ILIKE q.pat
+		              OR EXISTS (SELECT 1 FROM file_tags g WHERE g.file_id = f.id AND (g.tag ILIKE q.pat OR g.tag = q.alt))
+		              OR (f.type = 'file' AND to_char(COALESCE(f.taken_at, f.created_at) AT TIME ZONE $15, 'YYYY"年"FMMM"月"') ILIKE q.pat)))
+		  AND ($5 = '' OR f.type = $5) AND ($6 = '' OR f.mime LIKE $6 || '%')
 		  AND ($7::timestamptz IS NULL OR COALESCE(f.taken_at, f.created_at) >= $7)
 		  AND ($8::timestamptz IS NULL OR COALESCE(f.taken_at, f.created_at) < $8)
 		  AND ($9::bigint IS NULL OR (f.type = 'file' AND f.size >= $9))
@@ -535,7 +544,7 @@ func (s *Store) SearchTree(ctx context.Context, userID uuid.UUID, q TreeQuery) (
 		  AND ($11::uuid[] IS NULL OR f.id = ANY($11))
 		ORDER BY f.type DESC, COALESCE(f.taken_at, f.created_at) DESC, t.path
 		LIMIT $12 OFFSET $13`,
-		userID, q.Root, q.AllowPrivate, like, q.Type, q.MimePrefix, q.From, q.To, q.MinSize, q.MaxSize, ids, q.Limit, q.Offset)
+		userID, q.Root, q.AllowPrivate, pats, q.Type, q.MimePrefix, q.From, q.To, q.MinSize, q.MaxSize, ids, q.Limit, q.Offset, alts, tz)
 	if err != nil {
 		return nil, err
 	}
@@ -552,6 +561,21 @@ func (s *Store) SearchTree(ctx context.Context, userID uuid.UUID, q TreeQuery) (
 		out = append(out, it)
 	}
 	return out, rows.Err()
+}
+
+// searchTerms 把搜索词按空格分开，每个词变成 ILIKE 的模式（%、_ 转义），alts 是这个词对应的标签别名
+// （搜 photo 找“照片”，没有时为空串）。最多 8 个词。
+func searchTerms(q string) (pats, alts []string) {
+	pats, alts = []string{}, []string{}
+	esc := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	for _, w := range strings.Fields(q) {
+		if len(pats) == 8 {
+			break
+		}
+		pats = append(pats, "%"+esc.Replace(w)+"%")
+		alts = append(alts, tags.Alias(w))
+	}
+	return pats, alts
 }
 
 // TreeStats 统计子树里的文件数量和大小（规则和 FolderStats 一样，另外按 AllowPrivate 跳过私密文件夹）。

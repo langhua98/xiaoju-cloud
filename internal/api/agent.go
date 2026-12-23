@@ -492,6 +492,7 @@ type agentView struct {
 	TrashedAt *time.Time `json:"trashed_at,omitempty"`
 	Private   bool       `json:"private,omitempty"`
 	Thumb     bool       `json:"has_thumbnail,omitempty"`
+	Tags      []string   `json:"tags,omitempty"` // 自动标签（只在搜索结果里给）
 }
 
 func etagOf(f *meta.File) string { return f.UpdatedAt.UTC().Format(time.RFC3339Nano) }

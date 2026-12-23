@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/binary"
 	"io"
+	"math"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -16,10 +18,15 @@ const maxMetaBytes = 1 << 20 // 照片的 EXIF 在文件开头这么多字节里
 
 // photoTaken 读照片的拍摄时间：JPEG、PNG 的 EXIF，HEIC / AVIF 里的 Exif 项。
 // EXIF 里没写时区时按 loc 算（nil 时按 UTC）。
-func photoTaken(r io.ReaderAt, size int64, typ string, loc *time.Location) (taken time.Time) {
+func photoTaken(r io.ReaderAt, size int64, typ string, loc *time.Location) time.Time {
+	return photoMeta(r, size, typ, loc).Taken
+}
+
+// photoMeta 读照片 EXIF 里的拍摄时间、GPS 定位、相机和镜头（打标签用）。读不到的留空。
+func photoMeta(r io.ReaderAt, size int64, typ string, loc *time.Location) (m Meta) {
 	defer func() { // 文件是别人传上来的，解析时出了没想到的错也不能让服务崩溃
 		if recover() != nil {
-			taken = time.Time{}
+			m = Meta{}
 		}
 	}()
 	var tiff []byte
@@ -32,9 +39,9 @@ func photoTaken(r io.ReaderAt, size int64, typ string, loc *time.Location) (take
 		tiff = heifExif(r, size)
 	}
 	if tiff == nil {
-		return time.Time{}
+		return Meta{}
 	}
-	return exifTaken(tiff, loc)
+	return exifMeta(tiff, loc)
 }
 
 func readAt(r io.ReaderAt, off, n, size int64) []byte {
@@ -262,11 +269,12 @@ func itemLocation(b []byte, id uint32) (off, n int64, ok bool) {
 	return 0, 0, false
 }
 
-// exifTaken 从 TIFF 格式的 EXIF 里读拍摄时间：优先 DateTimeOriginal，其次 DateTimeDigitized，最后 IFD0 的 DateTime，
-// 各自配对应的时区（iPhone 都写了）。
-func exifTaken(t []byte, loc *time.Location) time.Time {
+// exifMeta 从 TIFF 格式的 EXIF 里读：拍摄时间（优先 DateTimeOriginal，其次 DateTimeDigitized，最后 IFD0 的 DateTime，
+// 各自配对应的时区，iPhone 都写了）、相机厂商和型号、镜头、GPS、iPhone 截屏的标记。
+func exifMeta(t []byte, loc *time.Location) Meta {
+	var m Meta
 	if len(t) < 8 {
-		return time.Time{}
+		return m
 	}
 	var bo binary.ByteOrder
 	switch string(t[:2]) {
@@ -275,7 +283,7 @@ func exifTaken(t []byte, loc *time.Location) time.Time {
 	case "MM":
 		bo = binary.BigEndian
 	default:
-		return time.Time{}
+		return m
 	}
 	ifd0 := tiffIFD(t, bo, bo.Uint32(t[4:]))
 	var exif map[uint16][]byte
@@ -284,10 +292,59 @@ func exifTaken(t []byte, loc *time.Location) time.Time {
 	}
 	for _, pair := range [][2]uint16{{0x9003, 0x9011}, {0x9004, 0x9012}} {
 		if tm := exifTime(exif[pair[0]], exif[pair[1]], loc); !tm.IsZero() {
-			return tm
+			m.Taken = tm
+			break
 		}
 	}
-	return exifTime(ifd0[0x0132], exif[0x9010], loc)
+	if m.Taken.IsZero() {
+		m.Taken = exifTime(ifd0[0x0132], exif[0x9010], loc)
+	}
+	m.Make = exifString(ifd0[0x010F])
+	m.Model = exifString(ifd0[0x0110])
+	m.Lens = exifString(exif[0xA434])
+	// iPhone 截屏的 UserComment 是 "Screenshot"（前 8 字节是编码，ASCII\0\0\0）
+	m.Screenshot = strings.Contains(string(exif[0x9286]), "Screenshot")
+	if p := ifd0[0x8825]; len(p) == 4 {
+		gps := tiffIFD(t, bo, bo.Uint32(p))
+		lat, ok1 := gpsCoord(gps[2], gps[1], "S", bo)
+		lon, ok2 := gpsCoord(gps[4], gps[3], "W", bo)
+		// (0, 0) 是没定到位时写的占位
+		if ok1 && ok2 && (lat != 0 || lon != 0) && math.Abs(lat) <= 90 && math.Abs(lon) <= 180 {
+			m.HasGPS, m.Lat, m.Lon = true, lat, lon
+		}
+	}
+	return m
+}
+
+// exifString 读 ASCII 类型的值，去掉结尾的 \0 和空格。
+func exifString(v []byte) string {
+	if i := bytes.IndexByte(v, 0); i >= 0 {
+		v = v[:i]
+	}
+	return strings.TrimSpace(string(v))
+}
+
+// gpsCoord 读 GPS 的度、分、秒（3 个 RATIONAL），ref 是 N/S 或 E/W，等于 neg 时取负。
+func gpsCoord(v, ref []byte, neg string, bo binary.ByteOrder) (float64, bool) {
+	if len(v) != 24 {
+		return 0, false
+	}
+	var parts [3]float64
+	for i := range parts {
+		num, den := bo.Uint32(v[i*8:]), bo.Uint32(v[i*8+4:])
+		if den == 0 {
+			if num != 0 {
+				return 0, false
+			}
+			continue
+		}
+		parts[i] = float64(num) / float64(den)
+	}
+	d := parts[0] + parts[1]/60 + parts[2]/3600
+	if exifString(ref) == neg {
+		d = -d
+	}
+	return d, true
 }
 
 // tiffIFD 读一个 IFD，返回各标签的原始值（不超过 4 字节的直接放在条目里，长的按偏移取）。
@@ -355,6 +412,31 @@ var (
 	appleCreationRe = regexp.MustCompile(`(?m)^\s*com\.apple\.quicktime\.creationdate\s*:\s*(\S+)`)
 	creationTimeRe  = regexp.MustCompile(`(?m)^\s*creation_time\s*:\s*(\S+(?: \d\d:\d\d:\d\d)?)`)
 )
+
+var (
+	iso6709Re    = regexp.MustCompile(`(?m)^\s*(?:com\.apple\.quicktime\.location\.ISO6709|location)\s*:\s*([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)`)
+	appleMakeRe  = regexp.MustCompile(`(?m)^\s*com\.apple\.quicktime\.make\s*:\s*(.+?)\s*$`)
+	appleModelRe = regexp.MustCompile(`(?m)^\s*com\.apple\.quicktime\.model\s*:\s*(.+?)\s*$`)
+)
+
+// videoMeta 从 ffmpeg 的输出里读视频的拍摄时间、拍摄地（ISO 6709，如 +35.0116+135.7681+045.000/）和设备。
+func videoMeta(stderr string) Meta {
+	m := Meta{Taken: videoTaken(stderr)}
+	if g := iso6709Re.FindStringSubmatch(stderr); g != nil {
+		lat, e1 := strconv.ParseFloat(g[1], 64)
+		lon, e2 := strconv.ParseFloat(g[2], 64)
+		if e1 == nil && e2 == nil && (lat != 0 || lon != 0) && math.Abs(lat) <= 90 && math.Abs(lon) <= 180 {
+			m.HasGPS, m.Lat, m.Lon = true, lat, lon
+		}
+	}
+	if g := appleMakeRe.FindStringSubmatch(stderr); g != nil {
+		m.Make = g[1]
+	}
+	if g := appleModelRe.FindStringSubmatch(stderr); g != nil {
+		m.Model = g[1]
+	}
+	return m
+}
 
 // videoTaken 从 ffmpeg 的输出里读视频的拍摄时间：iPhone 写的 com.apple.quicktime.creationdate（带拍摄地的时区），
 // 没有时用 creation_time（UTC）。

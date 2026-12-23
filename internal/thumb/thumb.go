@@ -47,6 +47,18 @@ type Result struct {
 	JPEG     []byte
 	Duration time.Duration // 视频时长（照片为 0）
 	Taken    time.Time     // 拍摄时间（读不到时为零值）
+	Meta     Meta          // 拍摄地、设备等（打标签用）
+}
+
+// Meta 是照片 EXIF、视频元数据里读出来的信息，读不到的留空。
+type Meta struct {
+	Taken      time.Time
+	HasGPS     bool
+	Lat, Lon   float64 // 拍摄地，度；南纬、西经为负
+	Make       string  // 相机厂商，如 Apple
+	Model      string  // 型号，如 iPhone 15 Pro
+	Lens       string  // 镜头，如 iPhone 15 Pro front TrueDepth camera 2.69mm f/1.9
+	Screenshot bool    // iPhone 截屏（EXIF 的 UserComment 写着 Screenshot）
 }
 
 // Source 打开文件明文的一个独立读取器。读视频时 ffmpeg 会跳着读，可能同时发几个请求，每个请求各开一个。
@@ -124,6 +136,80 @@ func (g *Generator) Generate(ctx context.Context, src Source) (*Result, error) {
 	return nil, fmt.Errorf("%w: unrecognized header %x", ErrNoThumbnail, head[:min(n, 16)])
 }
 
+// Meta 只读拍摄时间、拍摄地、设备，不生成缩略图（给已经有缩略图的老文件补标签用）。
+// 照片只读 EXIF 所在的那一小段；视频让 ffmpeg 读索引（不解码画面）。认不出的格式返回 ErrNoThumbnail。
+func (g *Generator) Meta(ctx context.Context, src Source) (*Meta, error) {
+	rd, err := src(ctx)
+	if err != nil {
+		return nil, err
+	}
+	head := make([]byte, 64)
+	n, err := io.ReadFull(rd, head)
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
+		rd.Close()
+		return nil, err
+	}
+	_, typ := media.Sniff(head[:n])
+	switch {
+	case strings.HasPrefix(typ, "image/"):
+		defer rd.Close()
+		size, err := rd.Seek(0, io.SeekEnd)
+		if err != nil {
+			return nil, err
+		}
+		ra := &seekReaderAt{rs: rd}
+		m := photoMeta(ra, size, typ, g.Location)
+		if ra.err != nil {
+			return nil, ra.err
+		}
+		return &m, nil
+	case strings.HasPrefix(typ, "video/"):
+		rd.Close()
+		if g.ffmpeg == "" {
+			return nil, ErrNoThumbnail
+		}
+		out, err := g.ffmpegVideo(ctx, src, typ, probeArgs)
+		if err != nil {
+			return nil, err
+		}
+		m := videoMeta(out.stderr)
+		return &m, nil
+	}
+	rd.Close()
+	return nil, fmt.Errorf("%w: unrecognized header %x", ErrNoThumbnail, head[:min(n, 16)])
+}
+
+// seekReaderAt 把 ReadSeeker 当 ReaderAt 用（一次只读一处，不并发）；读存储端出的错记在 err 里，
+// 解析 EXIF 的代码会把读不到当成没有，调用方再看 err 区分“没有”和“读失败”。
+type seekReaderAt struct {
+	rs  io.ReadSeeker
+	err error
+}
+
+func (r *seekReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	if _, err := r.rs.Seek(off, io.SeekStart); err != nil {
+		r.err = err
+		return 0, err
+	}
+	n, err := io.ReadFull(r.rs, p)
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
+		r.err = err
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		err = io.EOF
+	}
+	return n, err
+}
+
+// probeArgs：只读视频的元数据（打在标准错误上），不输出画面。
+func probeArgs(protocols, demuxer, input string) []string {
+	return []string{
+		"-nostdin", "-hide_banner", "-v", "info",
+		"-protocol_whitelist", protocols, "-f", demuxer, "-i", input,
+		"-t", "0", "-map", "0:v:0?", "-f", "null", "-",
+	}
+}
+
 // copyImage 把照片拷进临时文件交给外部程序（vips 要能跳着读）；太大的不做。用完要删掉返回的文件。
 func (g *Generator) copyImage(rd io.ReadSeeker, ext string) (path string, size int64, err error) {
 	if size, err = rd.Seek(0, io.SeekEnd); err != nil {
@@ -161,11 +247,12 @@ func (g *Generator) image(ctx context.Context, rd io.ReadSeekCloser, ext, typ st
 		return nil, err
 	}
 	defer os.Remove(path)
-	var taken time.Time
+	var meta Meta
 	if f, err := os.Open(path); err == nil {
-		taken = photoTaken(f, size, typ, g.Location)
+		meta = photoMeta(f, size, typ, g.Location)
 		f.Close()
 	}
+	taken := meta.Taken
 
 	ctx, cancel := context.WithTimeout(ctx, imageTimeout)
 	defer cancel()
@@ -180,7 +267,7 @@ func (g *Generator) image(ctx context.Context, rd io.ReadSeekCloser, ext, typ st
 			if rerr != nil || len(b) == 0 {
 				err = fmt.Errorf("%w: vips wrote no output", ErrNoThumbnail)
 			} else {
-				return &Result{JPEG: b, Taken: taken}, nil
+				return &Result{JPEG: b, Taken: taken, Meta: meta}, nil
 			}
 		}
 		if !heic || ctx.Err() != nil {
@@ -193,13 +280,13 @@ func (g *Generator) image(ctx context.Context, rd io.ReadSeekCloser, ext, typ st
 		if err != nil {
 			return nil, err
 		}
-		return &Result{JPEG: b, Taken: taken}, nil
+		return &Result{JPEG: b, Taken: taken, Meta: meta}, nil
 	}
 	out, err := run(ctx, g.ffmpeg, ffmpegArgs("file", demuxer, path)...)
 	if err != nil {
 		return nil, err
 	}
-	return &Result{JPEG: out.stdout, Taken: taken}, nil
+	return &Result{JPEG: out.stdout, Taken: taken, Meta: meta}, nil
 }
 
 // PreviewSize 是大图预览最长边的像素（手机屏幕 3 倍图约 1170×2532，1600 看着清楚，每张二三百 KB）。
@@ -312,7 +399,8 @@ func (g *Generator) video(ctx context.Context, src Source, typ string) (*Result,
 	if err != nil {
 		return nil, err
 	}
-	res := &Result{JPEG: out.stdout, Taken: videoTaken(out.stderr)}
+	m := videoMeta(out.stderr)
+	res := &Result{JPEG: out.stdout, Taken: m.Taken, Meta: m}
 	if m := durationRe.FindStringSubmatch(out.stderr); m != nil {
 		h, _ := strconv.Atoi(m[1])
 		min, _ := strconv.Atoi(m[2])
