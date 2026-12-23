@@ -1487,3 +1487,42 @@ dialog:not([open]) { display: none; }
 .agents-dlg .trash-list .acts { margin-left: auto; }
 .agents-dlg .scope-list { margin: -4px 0 8px; padding: 6px 10px; border-radius: 10px; background: var(--hover); }
 .agents-dlg .scope-list .opt-check { margin: 6px 0; }
+
+/* ---------- 全盘搜索、排序 ---------- */
+.searchbar {
+  position: relative;
+  max-width: 420px;
+  margin: 10px 0 8px;
+}
+.searchbar .ic {
+  position: absolute;
+  left: 11px;
+  top: 50%;
+  width: 17px;
+  height: 17px;
+  transform: translateY(-50%);
+  color: var(--muted);
+  pointer-events: none;
+}
+.searchbar input {
+  margin: 0;
+  padding: 8px 12px 8px 34px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--surface-2);
+  font-size: 15px;
+}
+.searchbar input:focus { outline: none; border-color: var(--accent); background: var(--bg); }
+.sort select {
+  font: inherit;
+  font-size: 14px;
+  color: var(--text);
+  padding: 5px 26px 5px 12px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface-2) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23888' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E") no-repeat right 10px center / 9px 6px;
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
+}
+td.name .fname small.fpath { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
