@@ -97,6 +97,29 @@ func (s *Server) restorePurged(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, f)
 }
 
+// DELETE /api/purged/{id}：彻底删除一个已永久删除的文件（销毁文件密钥，再也找不回来）→ 204。
+func (s *Server) shredPurged(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	if err := s.svc.ShredPurged(r.Context(), s.userID, id); err != nil {
+		s.fail(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// DELETE /api/purged：彻底删除所有已永久删除的文件 → {"shredded": n}。
+func (s *Server) shredAllPurged(w http.ResponseWriter, r *http.Request) {
+	n, err := s.svc.ShredAllPurged(r.Context(), s.userID)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"shredded": n})
+}
+
 // GET /api/trash：回收站里的条目（最近删的在前）。永久删除用 DELETE /api/files/{id}?permanent=1。
 func (s *Server) listTrash(w http.ResponseWriter, r *http.Request) {
 	items, err := s.svc.Store().ListTrash(r.Context(), s.userID)

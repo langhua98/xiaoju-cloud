@@ -10,6 +10,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -26,12 +27,15 @@ import (
 	"time"
 	_ "time/tzdata" // 内置时区数据：格子口令按 XIAOJU_TIMEZONE 判断星期，不依赖系统是否装了 tzdata
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/langhua98/xiaoju-cloud/internal/api"
 	"github.com/langhua98/xiaoju-cloud/internal/auth"
 	"github.com/langhua98/xiaoju-cloud/internal/config"
 	"github.com/langhua98/xiaoju-cloud/internal/db"
 	"github.com/langhua98/xiaoju-cloud/internal/gdrive"
 	"github.com/langhua98/xiaoju-cloud/internal/meta"
+	"github.com/langhua98/xiaoju-cloud/internal/rekey"
 	"github.com/langhua98/xiaoju-cloud/internal/service"
 	"github.com/langhua98/xiaoju-cloud/internal/storage"
 	"github.com/langhua98/xiaoju-cloud/internal/storage/local"
@@ -140,6 +144,11 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 		backupErr = err.Error()
 	}
 
+	rekeyed, err := rotateMasterKey(ctx, pool, cfg, log)
+	if err != nil {
+		return err
+	}
+
 	store := meta.NewStore(pool)
 	userID, err := store.EnsureUser(ctx, "admin")
 	if err != nil {
@@ -162,6 +171,12 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 	// 数据库自动备份：每天一次，存进网盘「数据库备份」文件夹和两个频道的置顶消息（见 service/dbbackup.go）
 	svc.EnableDBBackup(service.DBBackupOptions{UserID: userID, Every: cfg.DBBackupEvery, Location: cfg.Location})
 	go svc.RunDBBackup(ctx, 15*time.Minute)
+	if rekeyed {
+		// 旧的数据库备份用旧主密钥加密，换了以后解不开了：马上用新主密钥备份一次
+		if err := svc.StartDBBackup(); err != nil {
+			log.Warn("master key changed: could not start a fresh database backup; back up from the web page", "err", err)
+		}
+	}
 
 	passkeys, err := auth.NewPasskeys(ctx, store, userID, auth.PasskeyConfig{RPID: cfg.WebAuthnRPID, Origins: cfg.WebAuthnOrigins})
 	if err != nil {
@@ -441,4 +456,24 @@ func makeThumb(ctx context.Context, kind string, args []string, log *slog.Logger
 	}
 	log.Info("thumbnail written", "out", args[1], "bytes", len(res.JPEG), "duration", res.Duration, "taken", res.Taken)
 	return nil
+}
+
+// rotateMasterKey 配了 XIAOJU_PREVIOUS_MASTER_KEY 时，把数据库里用旧主密钥加密的全部改用新主密钥（见 internal/rekey）。
+// 出错就不启动（什么都没改），免得新旧密钥混着用。返回这次有没有改动。
+func rotateMasterKey(ctx context.Context, pool *pgxpool.Pool, cfg *config.Config, log *slog.Logger) (bool, error) {
+	if cfg.PreviousMasterKey == nil {
+		return false, nil
+	}
+	if bytes.Equal(cfg.PreviousMasterKey, cfg.MasterKey) {
+		log.Warn("XIAOJU_PREVIOUS_MASTER_KEY is the same as XIAOJU_MASTER_KEY; nothing to change, remove it")
+		return false, nil
+	}
+	res, err := rekey.Run(ctx, pool, cfg.PreviousMasterKey, cfg.MasterKey)
+	if err != nil {
+		return false, fmt.Errorf("change master key (nothing was changed; check XIAOJU_PREVIOUS_MASTER_KEY): %w", err)
+	}
+	log.Warn("master key changed: everything now uses XIAOJU_MASTER_KEY. Remove XIAOJU_PREVIOUS_MASTER_KEY and forget the old key; older database backups can no longer be opened",
+		"files", res.Files, "purged_files", res.Purged, "thumbnails", res.Thumbnails, "thumbnails_dropped", res.DroppedThumbs,
+		"google_drive", res.GDrive, "grid", res.Grid)
+	return res.Changed() > 0, nil
 }

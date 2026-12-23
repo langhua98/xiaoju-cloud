@@ -254,10 +254,12 @@
   <!-- 已永久删除的：目录里没有了，Telegram 频道里的数据还在，可以放回去 -->
   <dialog id="purged-dlg">
     <h2>已永久删除的</h2>
-    <p class="hint">这些文件已经从目录里拿掉了，但 Telegram 频道里的数据一直留着。点「找回」放回原来的文件夹（文件夹也删了就放根目录）。</p>
+    <p class="hint">这些文件已经从目录里拿掉了，但 Telegram 频道里的数据一直留着。点「找回」放回原来的文件夹（文件夹也删了就放根目录）。
+      点「彻底删除」销毁文件密钥：频道里留下的数据从此谁也解不开，再也找不回来。</p>
     <ul id="purged-list" class="trash-list"></ul>
     <div class="dialog-actions sec-footer">
       <button id="purged-more" type="button" class="ghost" hidden>更早的…</button>
+      <button id="purged-shred-all" type="button" class="danger">全部彻底删除</button>
       <button type="button" class="ghost" data-close>关闭</button>
     </div>
   </dialog>

@@ -159,6 +159,7 @@ powershell -ExecutionPolicy Bypass -File C:\xiaoju\scripts\check.ps1
 | 更新到最新版 | `update.ps1`（会打断正在进行的上传，挑没人用的时候） |
 | 改了 `xiaoju.env` 后重启 | `update.ps1 -RestartOnly` |
 | 马上备份一次 | `backup.ps1` |
+| 更换主密钥（让彻底删除过的文件在旧备份里也解不开） | `rotate-key.ps1`（会重启两次，跑完照提示改 GitHub Secrets） |
 | 用本机备份恢复 | `pg_restore -h 127.0.0.1 -U xiaoju -d xiaoju --clean --if-exists C:\xiaoju\backups\<文件>.dump`（先停云盘） |
 
 运行脚本都用 `powershell -ExecutionPolicy Bypass -File <脚本>`。

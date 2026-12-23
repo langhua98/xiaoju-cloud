@@ -105,6 +105,8 @@ make run
 | `DELETE` | `/api/files/{id}[?permanent=1]` | 移入回收站；`permanent=1` 永久删除文件（只从目录里拿掉，频道消息不删，见下面「已永久删除的」）；文件夹要先在回收站里，连同里面的文件一起删 |
 | `GET` | `/api/purged?limit=&cursor=` | 已永久删除的文件（频道里的数据还在），最近删的在前 |
 | `POST` | `/api/purged/{id}/restore` | 找回：放回原来的文件夹（不在了放根目录），重名加「(恢复)」 |
+| `DELETE` | `/api/purged/{id}` | 彻底删除：销毁文件密钥，频道里留下的分块再也解不开，不能再找回（48 小时以内上传的分块顺手从频道删掉）→ 204 |
+| `DELETE` | `/api/purged` | 全部彻底删除 → `{"shredded": n}` |
 | `POST` | `/api/files/{id}/restore` | 从回收站放回原处（原来的文件夹也删了时放回根目录；原处有同名的 409） |
 | `GET` | `/api/trash` | 回收站：单独删掉的条目，最近删的在前 |
 | `GET` | `/api/stats[?folder=id]` | 整个网盘（或一个文件夹里，连同子文件夹）的文件数、照片 / 视频 / 其他、大小、已双备份的文件数 |
@@ -174,6 +176,15 @@ curl -H "$T" -H "Range: bytes=0-1048575" "http://localhost:8080/api/files/<id>/c
 - **永久删除不删 Telegram 里的数据**：只从目录里拿掉，记录（含包裹后的文件密钥）和分块位置挪进 `purged_files`，
   网页「回收站 → 已永久删除的…」里能找回。一是要删掉以后还能找回来；二是 Telegram 只让 Bot 删 48 小时以内的消息
   （`MESSAGE_DELETE_FORBIDDEN`，管理员 Bot 也一样），放满 30 天再删本来就删不掉。对账删残块时也不会动这些分块。
+- **彻底删除（加密粉碎）**：「已永久删除的」里点「彻底删除」（网页和 App 都有），把 `purged_files` 那一行连同包裹好的文件密钥删掉。
+  每个文件的分块是用它自己的随机密钥加密的，密钥没了，频道里留下的分块就是谁也解不开的密文，所以不用真的删消息
+  （`internal/service/shred.go`；48 小时以内上传的分块顺手删掉）。旧的数据库备份里还有这把密钥（用主密钥包着），
+  要让它们也作废就**更换主密钥**，见下面。
+- **更换主密钥**：`XIAOJU_MASTER_KEY` 填新的、`XIAOJU_PREVIOUS_MASTER_KEY` 填旧的，重启。启动时在一个事务里把文件密钥、
+  已永久删除的文件的密钥、缩略图、谷歌授权令牌、格子口令全改用新主密钥（`internal/rekey`，出错就不启动、一处也不改；
+  可以重复运行），然后马上做一次新的数据库备份。确认起来了就删掉 `XIAOJU_PREVIOUS_MASTER_KEY`、旧主密钥也别留。
+  之前的数据库备份（频道置顶的、网盘里的、本机 pg_dump）从此解不开。Windows 上用 `deploy/windows/rotate-key.ps1` 一步做完；
+  GitHub Secrets 里的 `XIAOJU_MASTER_KEY` 也要改，中转站（Hugging Face）用的是同一把。
 
 上传 2 个并发，网络中断或服务端出错（多为 Telegram 限流）时自动重试 3 次。
 **16MB 以上的文件断点续传**（`/api/uploads`，`internal/service/resumable.go`）：每段 8MB 一个请求，服务端收到的数据加密后攒在临时文件里，

@@ -219,7 +219,7 @@ struct ShareList: Decodable {
     let items: [CloudShare]
 }
 
-// 回收站：恢复，或者永久删除（同时删掉 Telegram 里的数据，找不回来）。
+// 回收站：恢复，或者永久删除（从目录里拿掉；Telegram 里的数据还在，在「已永久删除的」里能找回或彻底删除）。
 // 点「选择」多选（点一下勾一个，在勾选圈那一列上下划连着勾），一起恢复或永久删除
 struct TrashView: View {
     @State private var items: [CloudItem] = []
@@ -251,6 +251,13 @@ struct TrashView: View {
             if items.isEmpty && error.isEmpty {
                 Text("回收站是空的").foregroundStyle(.secondary)
             }
+            if !editMode.isEditing {
+                Section {
+                    NavigationLink { PurgedView() } label: { Label("已永久删除的", systemImage: "clock.arrow.circlepath") }
+                } footer: {
+                    Text("永久删除只是从目录里拿掉，在这里还能找回；要找不回来，在里面点「彻底删除」。")
+                }
+            }
         }
         .navigationTitle(editMode.isEditing ? (selected.isEmpty ? "选择项目" : "已选 \(selected.count) 项") : "回收站")
         .environment(\.editMode, $editMode)
@@ -281,7 +288,7 @@ struct TrashView: View {
         .confirmationDialog("永久删除选中的 \(selected.count) 项？", isPresented: $purgingSelected, titleVisibility: .visible) {
             Button("永久删除", role: .destructive) { Task { await purgeSelected() } }
         } message: {
-            Text("Telegram 里的数据也会删掉，删了就找不回来了。")
+            Text("目录里就看不到了。Telegram 里的数据还留着，在「已永久删除的」里能找回。")
         }
         .refreshable { await Task { await load() }.value }
         .task { await load() }
@@ -291,7 +298,7 @@ struct TrashView: View {
                 if let item = purging { Task { await purge(item) } }
             }
         } message: {
-            Text("Telegram 里的数据也会删掉，删了就找不回来了。")
+            Text("目录里就看不到了。Telegram 里的数据还留着，在「已永久删除的」里能找回。")
         }
     }
 
@@ -535,6 +542,157 @@ private struct CloudLabelStyle: LabelStyle {
         HStack(spacing: 6) {
             configuration.icon.foregroundStyle(.white).font(.title3)
             configuration.title
+        }
+    }
+}
+
+// 已永久删除的：目录里没有了，Telegram 里的数据还在。「找回」放回原来的文件夹；
+// 「彻底删除」销毁文件密钥，频道里留下的数据从此谁也解不开，再也找不回来。
+struct PurgedFile: Decodable, Identifiable {
+    let id: String
+    let name: String
+    let path: String
+    let size: Int64
+    let mime: String
+    let purgedAt: Date
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, path, size, mime
+        case purgedAt = "purged_at"
+    }
+
+    var symbol: String {
+        mime.hasPrefix("image/") ? "photo.fill" : mime.hasPrefix("video/") ? "video.fill" : "doc.fill"
+    }
+}
+
+struct PurgedList: Decodable {
+    let items: [PurgedFile]
+    let nextCursor: String?
+
+    enum CodingKeys: String, CodingKey {
+        case items
+        case nextCursor = "next_cursor"
+    }
+}
+
+struct ShredResult: Decodable {
+    let shredded: Int
+}
+
+struct PurgedView: View {
+    @State private var items: [PurgedFile] = []
+    @State private var cursor: String?
+    @State private var loaded = false
+    @State private var error = ""
+    @State private var notice = ""
+    @State private var shredding: PurgedFile?
+    @State private var shreddingAll = false
+    @State private var working = false
+
+    var body: some View {
+        List {
+            if !notice.isEmpty { Label(notice, systemImage: "checkmark.circle").font(.footnote) }
+            if !error.isEmpty { Text(error).foregroundStyle(.red) }
+            ForEach(items) { item in
+                HStack(spacing: 12) {
+                    IconTile(symbol: item.symbol, color: .fileOther, size: 32)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.name).lineLimit(1).truncationMode(.middle)
+                        Text("\(item.purgedAt.formatted(.relative(presentation: .named)))删除 · \(sizeText(item.size)) · 原来在 \(item.path)")
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                .swipeActions {
+                    Button("彻底删除", role: .destructive) { shredding = item }
+                    Button("找回") { Task { await restore(item) } }.tint(.green)
+                }
+                .contextMenu {
+                    Button("找回", systemImage: "arrow.uturn.backward") { Task { await restore(item) } }
+                    Button("彻底删除", systemImage: "flame", role: .destructive) { shredding = item }
+                }
+            }
+            if cursor != nil {
+                Button("更早的…") { Task { await load(more: true) } }
+            }
+            if loaded && items.isEmpty && error.isEmpty {
+                Text("没有永久删除的文件").foregroundStyle(.secondary)
+            }
+            Section {
+            } footer: {
+                Text("左滑：找回放回原来的文件夹（文件夹也删了就放根目录）；彻底删除会销毁文件密钥，再也找不回来。")
+            }
+        }
+        .navigationTitle("已永久删除的")
+        .toolbar {
+            if !items.isEmpty {
+                Button("全部彻底删除", role: .destructive) { shreddingAll = true }.disabled(working)
+            }
+        }
+        .refreshable { await Task { await load(more: false) }.value }
+        .task { await load(more: false) }
+        .confirmationDialog("彻底删除「\(shredding?.name ?? "")」？", isPresented: Binding(get: { shredding != nil }, set: { if !$0 { shredding = nil } }),
+                            titleVisibility: .visible) {
+            Button("彻底删除", role: .destructive) {
+                if let item = shredding { Task { await shred(item) } }
+            }
+        } message: {
+            Text("文件密钥会销毁，Telegram 里留下的数据再也解不开，找不回来了。")
+        }
+        .confirmationDialog("彻底删除全部已永久删除的文件？", isPresented: $shreddingAll, titleVisibility: .visible) {
+            Button("全部彻底删除", role: .destructive) { Task { await shredAll() } }
+        } message: {
+            Text("文件密钥会销毁，Telegram 里留下的数据再也解不开，一个也找不回来了。")
+        }
+    }
+
+    private func load(more: Bool) async {
+        var path = "/api/purged?limit=100"
+        if more, let cursor { path += "&cursor=\(cursor)" }
+        do {
+            let page = try await Cloud.shared.get(path, as: PurgedList.self)
+            items = more ? items + page.items : page.items
+            cursor = page.nextCursor
+            error = ""
+        } catch {
+            if !error.isCancellation { self.error = error.localizedDescription }
+        }
+        loaded = true
+    }
+
+    private func restore(_ item: PurgedFile) async {
+        do {
+            try await Cloud.shared.send("POST", "/api/purged/\(item.id)/restore")
+            items.removeAll { $0.id == item.id }
+            notice = "已找回「\(item.name)」"
+            error = ""
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func shred(_ item: PurgedFile) async {
+        shredding = nil
+        do {
+            try await Cloud.shared.send("DELETE", "/api/purged/\(item.id)")
+            items.removeAll { $0.id == item.id }
+            notice = "已彻底删除「\(item.name)」"
+            error = ""
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func shredAll() async {
+        working = true
+        defer { working = false }
+        do {
+            let res = try await Cloud.decoder.decode(ShredResult.self, from: Cloud.shared.send("DELETE", "/api/purged"))
+            notice = "已彻底删除 \(res.shredded) 个文件"
+            error = ""
+            await load(more: false)
+        } catch {
+            self.error = error.localizedDescription
         }
     }
 }

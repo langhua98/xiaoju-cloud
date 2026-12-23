@@ -67,7 +67,7 @@ func (s *Service) Thumbnail(ctx context.Context, userID, id uuid.UUID) ([]byte, 
 		return nil, meta.ErrNotFound
 	}
 	if t, err := s.store.GetThumbnail(ctx, id); err == nil {
-		return crypto.Open(s.masterKey, t.Data, thumbAAD(id))
+		return crypto.Open(s.masterKey, t.Data, ThumbAAD(id))
 	} else if !errors.Is(err, meta.ErrNotFound) {
 		return nil, err
 	}
@@ -83,7 +83,8 @@ func (s *Service) Thumbnail(ctx context.Context, userID, id uuid.UUID) ([]byte, 
 	}
 }
 
-func thumbAAD(id uuid.UUID) []byte { return []byte("xiaoju thumbnail " + id.String()) }
+// ThumbAAD 缩略图加密时绑定的附加数据（更换主密钥时重新加密要用）。
+func ThumbAAD(id uuid.UUID) []byte { return []byte("xiaoju thumbnail " + id.String()) }
 
 // startThumbnail 开始生成（已经在生成就返回同一个任务）。
 func (s *Service) startThumbnail(f *meta.File) *thumbCall {
@@ -129,7 +130,7 @@ func (s *Service) makeThumbnail(f *meta.File) ([]byte, error) {
 		s.log.Warn("thumbnail generation failed; will retry on next request", "file", f.ID, "err", err)
 		return nil, err
 	}
-	sealed, err := crypto.Seal(s.masterKey, res.JPEG, thumbAAD(f.ID))
+	sealed, err := crypto.Seal(s.masterKey, res.JPEG, ThumbAAD(f.ID))
 	if err != nil {
 		return nil, err
 	}

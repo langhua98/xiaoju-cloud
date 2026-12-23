@@ -3336,10 +3336,21 @@ async function renderPurged(more) {
         refreshBackup();
       } catch (err) { setButtonBusy(back, false); fail(err); }
     });
+    const shred = mk("button", { type: "button", className: "small danger" }, "彻底删除");
+    shred.addEventListener("click", async () => {
+      if (!confirm(`彻底删除“${f.name}”？文件密钥会销毁，Telegram 频道里留下的数据再也解不开，找不回来了。`)) return;
+      setButtonBusy(shred, true);
+      try {
+        await request("DELETE", `/api/purged/${f.id}`);
+        toast(`已彻底删除“${f.name}”`);
+        li.remove();
+        if (!list.children.length) list.replaceChildren(mk("li", { className: "empty", textContent: "没有永久删除的文件" }));
+      } catch (err) { setButtonBusy(shred, false); fail(err); }
+    });
     const meta = `删除于 ${relTime(f.purged_at)} · ${formatSize(f.size)} · 原来在 ${f.path || "/"}`;
     const li = mk("li", { className: "trash-item" }, icon(fileIcon({ type: "file", name: f.name, mime: f.mime }), "ic lead"),
       mk("div", { className: "info" }, mk("b", { textContent: f.name }), mk("small", { textContent: meta })),
-      mk("div", { className: "acts" }, back));
+      mk("div", { className: "acts" }, back, shred));
     return li;
   });
   if (!more) {
@@ -3351,6 +3362,17 @@ async function renderPurged(more) {
 
 $("#purged-open").addEventListener("click", () => openPurged());
 $("#purged-more").addEventListener("click", () => renderPurged(true));
+$("#purged-shred-all").addEventListener("click", async () => {
+  if (!confirm("彻底删除全部已永久删除的文件？文件密钥会销毁，Telegram 频道里留下的数据再也解不开，一个也找不回来了。")) return;
+  const btn = $("#purged-shred-all");
+  setButtonBusy(btn, true);
+  try {
+    const res = await request("DELETE", "/api/purged");
+    toast(`已彻底删除 ${res.shredded} 个文件`);
+    await renderPurged(false);
+  } catch (err) { fail(err); }
+  setButtonBusy(btn, false);
+});
 
 $("#trash-sel-all").addEventListener("click", () => {
   const all = trashSel.size !== trashShown.length;
