@@ -28,6 +28,7 @@ const state = {
   selecting: false,   // 多选中
   selected: new Map(), // 选中的条目：id → 条目
   anchor: "",         // 上次点选 / 划选到的条目，Shift 点选一段从它开始
+  searchQ: "",        // 全盘搜索的关键词；有值时列表显示搜索结果而不是当前文件夹
 };
 try { localStorage.removeItem("xiaoju.token"); } catch { /* 清理旧版本保存的令牌 */ }
 
@@ -261,6 +262,7 @@ async function logout(message) {
   closeGridGate();
   stopBackupPolling();
   exitSelection();
+  clearSearch();
   closeSheet();
   toggleMenu(false);
   state.unlocked = false;
@@ -1353,6 +1355,7 @@ const ICONS = {
   restore: '<path d="M4 4v6h6"/><path d="M5 15a8 8 0 1 0 1.9-8.4L4 10"/>',
   chevron: '<path d="M9 6l6 6-6 6"/>',
   back: '<path d="M15 6l-6 6 6 6"/>',
+  search: '<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.3-4.3"/>',
   phone: '<rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M10.5 18.5h3"/>',
 };
 
@@ -1427,6 +1430,7 @@ let loadSeq = 0;
 // prefetchedRoot：登录时已经拿到的根目录列表，避免重复请求
 async function load(prefetchedRoot = null) {
   if (!state.api || !state.session) { openLogin(); return; }
+  if (state.searchQ) { runSearch(); return; } // 搜索中：上传完、删除后的刷新重新搜一遍
   const seq = ++loadSeq;
   const app = $("#app");
   if (app.hidden) {
@@ -1496,7 +1500,7 @@ function pairLivePhotos(files) {
 const withLive = (list) => list.flatMap((f) => (f.live ? [f, f.live] : [f]));
 
 // 条目内容没变时沿用原来的元素（上传期间列表会反复刷新，缩略图不用重新加载、不闪）
-const itemKey = (f) => [f.name, f.size, f.thumb || "", f.duration || 0, f.counts ? countsText(f.counts) : "", f.cover || "", f.private ? 1 : 0, f.live?.id || ""].join("|");
+const itemKey = (f) => [f.name, f.size, f.thumb || "", f.duration || 0, f.counts ? countsText(f.counts) : "", f.cover || "", f.private ? 1 : 0, f.live?.id || "", f.path || ""].join("|");
 
 function renderItems(items) {
   const folders = items.filter((f) => f.type === "folder");
@@ -1508,6 +1512,12 @@ function renderItems(items) {
   // 根目录的文件放在相册下面，用列表；文件夹里照片、视频多就用网格（可以切换）
   state.view = atRoot ? "list" : chooseView(files);
   const grid = state.view === "grid" && files.length > 0;
+  // 列表可以换排序（网格按拍摄日期分组，保持时间顺序）
+  if (!grid) {
+    sortFiles(files);
+    state.items = [...folders, ...files];
+  }
+  showSortControl(!grid && files.length > 1);
   $("#view-toggle").hidden = atRoot || !files.length;
   document.querySelectorAll("#view-toggle button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.view === state.view)));
   const others = $("#others-title");
@@ -1523,6 +1533,7 @@ function renderItems(items) {
     renderRows(files);
   }
   $("#select-btn").hidden = !items.length;
+  $("#empty").textContent = EMPTY_TEXT;
   $("#empty").hidden = items.length > 0;
   if (!items.length) playClass($("#empty"), "fade-in", 500);
   applyLock();
@@ -1642,15 +1653,161 @@ function rowFor(f) {
   }
   // 照片、视频显示拍摄时间（列表也按它排），其他显示修改时间
   const when = f.taken_at || f.updated_at;
-  name.append(mk("div", { className: cover ? "cell has-cover" : "cell" }, mk("span", { className: "check" }, icon("check")), lead,
-    mk("span", { className: "fname" }, mk("span", { textContent: f.name }),
-      mk("small", { textContent: `${f.live ? "实况 · " : ""}${formatSize(f.size)} · ${formatDate(when)}` }))));
-  const size = mk("td", { className: "size", textContent: formatSize(f.size) });
+  const folder = f.type === "folder";
+  const fname = mk("span", { className: "fname" }, mk("span", { textContent: f.name }),
+    mk("small", { textContent: folder ? "文件夹" : `${f.live ? "实况 · " : ""}${formatSize(f.size)} · ${formatDate(when)}` }));
+  // 搜索结果：带上所在的文件夹
+  if (f.path != null) fname.append(mk("small", { className: "fpath", textContent: `在「${parentPath(f.path)}」` }));
+  name.append(mk("div", { className: cover ? "cell has-cover" : "cell" }, mk("span", { className: "check" }, icon("check")), lead, fname));
+  const size = mk("td", { className: "size", textContent: folder ? "—" : formatSize(f.size) });
   const date = mk("td", { className: "date", textContent: formatDate(when), title: (f.taken_at ? "拍摄于 " : "修改于 ") + formatDate(when) });
   tr.append(name, size, date);
   if (state.selected.has(f.id)) tr.classList.add("is-selected");
-  bindItem(tr, f, () => openItem(f));
+  bindItem(tr, f, () => (folder ? openFolder(f) : openItem(f)));
   return tr;
+}
+
+// "/旅行/京都/a.jpg" → "旅行/京都"；在根目录的 → "全部文件"
+function parentPath(path) {
+  const dir = path.slice(0, path.lastIndexOf("/"));
+  return dir ? dir.slice(1).replaceAll("/", " / ") : "全部文件";
+}
+
+function openFolder(f) {
+  clearSearch();
+  const hash = `#/f/${f.id}`;
+  if (location.hash === hash) load();
+  else location.hash = hash;
+}
+
+// ---------- 排序 ----------
+// 列表的排序方式记在这个浏览器里，所有文件夹（和搜索结果）共用；默认按时间新的在前，和服务端给的顺序一样。
+
+const SORTS = {
+  "time-desc": (a, b) => takenOf(b) - takenOf(a),
+  "time-asc": (a, b) => takenOf(a) - takenOf(b),
+  name: (a, b) => nameCollator.compare(a.name, b.name),
+  size: (a, b) => b.size - a.size,
+};
+const nameCollator = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
+const sortMode = () => (SORTS[store.get("xiaoju.sort")] ? store.get("xiaoju.sort") : "time-desc");
+
+// 原地排好（同样的按名称再排，顺序稳定）
+function sortFiles(list) {
+  const cmp = SORTS[sortMode()];
+  return list.sort((a, b) => cmp(a, b) || nameCollator.compare(a.name, b.name));
+}
+
+function showSortControl(on) {
+  $("#sort-wrap").hidden = !on;
+  $("#sort-select").value = sortMode();
+}
+
+$("#sort-select").addEventListener("change", (e) => {
+  store.set("xiaoju.sort", e.target.value);
+  if (state.searchQ) renderSearch(lastSearch);
+  else renderItems(state.items);
+});
+
+// ---------- 全盘搜索 ----------
+// 顶上的搜索框按名字搜整个网盘（不分大小写，不含回收站）。私密文件夹里的只有解锁以后才搜。
+// 搜索时文件夹和文件都排成列表，每条下面写着在哪个文件夹；点文件夹进去，搜索框清空。
+
+const EMPTY_TEXT = "这里还没有文件，点右下角的 ＋ 上传。";
+let searchTimer = 0;
+let searchSeq = 0;
+let lastSearch = { q: "", items: [], more: false };
+
+$("#search").addEventListener("input", () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => {
+    const q = $("#search").value.trim();
+    if (q === state.searchQ) return;
+    state.searchQ = q;
+    if (!q) { lastSearch = { q: "", items: [], more: false }; leaveSearch(); }
+    else runSearch();
+  }, 250);
+});
+
+$("#search-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  clearTimeout(searchTimer);
+  state.searchQ = $("#search").value.trim();
+  if (state.searchQ) runSearch();
+  else leaveSearch();
+  $("#search").blur(); // 手机上收起键盘
+});
+
+$("#search").addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && $("#search").value) { e.preventDefault(); clearSearch(); load(); }
+});
+
+// 清空搜索框、退出搜索（不重新加载列表）
+function clearSearch() {
+  clearTimeout(searchTimer);
+  $("#search").value = "";
+  state.searchQ = "";
+  document.body.classList.remove("searching");
+}
+
+function leaveSearch() {
+  document.body.classList.remove("searching");
+  state.items = [];
+  load();
+}
+
+async function runSearch() {
+  const q = state.searchQ;
+  const seq = ++searchSeq;
+  exitSelection();
+  document.body.classList.add("searching");
+  progress.start();
+  try {
+    const params = new URLSearchParams({ q, limit: "300" });
+    if (state.unlocked) params.set("private", "1");
+    const res = await request("GET", `/api/search?${params}`);
+    if (seq !== searchSeq || q !== state.searchQ) return; // 期间又改了关键词
+    renderSearch({ q, items: res.items || [], more: !!res.next_cursor });
+  } catch (err) {
+    if (seq === searchSeq) fail(err);
+  } finally {
+    progress.done();
+  }
+}
+
+function renderSearch(res) {
+  lastSearch = res;
+  const folders = res.items.filter((f) => f.type === "folder");
+  const files = res.items.filter((f) => f.type !== "folder");
+  sortFiles(files);
+  folders.sort((a, b) => nameCollator.compare(a.name, b.name));
+  const list = [...folders, ...files];
+  state.items = list;
+  state.files = files;
+  state.chain = [];
+  state.privateHere = false;
+  state.view = "list";
+  renderCrumbs([]);
+  $("#album-title").textContent = `搜索“${res.q}”`;
+  document.title = `搜索 ${res.q} · 小桔云盘`;
+  $("#folder-menu-btn").hidden = true;
+  $("#stats").hidden = true;
+  $("#albums").replaceChildren();
+  $("#albums").hidden = true;
+  const others = $("#others-title");
+  others.hidden = !list.length;
+  others.textContent = res.more ? `结果太多，只显示前 ${list.length} 个，换个更具体的词试试` : `找到 ${list.length} 个`;
+  $("#view-toggle").hidden = true;
+  $("#grid").hidden = true;
+  $("#grid").replaceChildren();
+  $("#list-table").hidden = !list.length;
+  renderRows(list);
+  showSortControl(files.length > 1);
+  $("#select-btn").hidden = true;
+  $("#empty").textContent = `没有名字里带“${res.q}”的文件或文件夹${state.unlocked ? "" : "（私密相册解锁后才搜得到里面的）"}`;
+  $("#empty").hidden = list.length > 0;
+  applyLock();
+  updateScrubber();
 }
 
 function formatSize(n) {
@@ -2424,6 +2581,7 @@ function relock() {
   state.unlocked = false;
   applyLock();
   if (state.privateHere && vwDialog.open) vwDialog.close();
+  if (state.searchQ) runSearch(); // 搜索结果里可能有私密文件夹里的，重新搜一遍把它们去掉
 }
 
 $("#unlock-btn").addEventListener("click", () => (state.unlocked ? relock() : unlockPrivate()));
@@ -5053,7 +5211,7 @@ drop.addEventListener("drop", (e) => {
   if (files.length) enqueue(files.map((file) => ({ file })));
 });
 
-window.addEventListener("hashchange", () => load());
+window.addEventListener("hashchange", () => { clearSearch(); load(); });
 // 当前标签页里有会话（页面被重新加载）：直接进入；会话过期或被作废时第一个请求会退回登录页
 if (state.session) enterApp();
 else load();
