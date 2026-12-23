@@ -33,7 +33,8 @@ import (
 //   - 谷歌文档、表格这类在线文件和快捷方式没有可下载的内容，跳过。
 
 const (
-	refreshAAD = "xiaoju gdrive refresh token"
+	// RefreshAAD 谷歌授权令牌加密时绑定的附加数据（更换主密钥时重新加密要用）
+	RefreshAAD = "xiaoju gdrive refresh token"
 	// 一次最多删这么多不用确认
 	massDeleteMin = 20
 	// fullEvery：没有发现变化时也隔这么久整个对一遍（漏掉的变化、上次出错的）
@@ -139,7 +140,7 @@ func (s *Syncer) AllowDeletes(linkID uuid.UUID) {
 
 // SealRefresh / OpenRefresh 用主密钥加密、解密 refresh token。
 func (s *Syncer) SealRefresh(token string) ([]byte, error) {
-	return crypto.Seal(s.masterKey, []byte(token), []byte(refreshAAD))
+	return crypto.Seal(s.masterKey, []byte(token), []byte(RefreshAAD))
 }
 
 func (s *Syncer) client(ctx context.Context) (*Client, *meta.GDriveAccount, error) {
@@ -150,7 +151,7 @@ func (s *Syncer) client(ctx context.Context) (*Client, *meta.GDriveAccount, erro
 	if err != nil {
 		return nil, nil, err
 	}
-	tok, err := crypto.Open(s.masterKey, acct.RefreshSealed, []byte(refreshAAD))
+	tok, err := crypto.Open(s.masterKey, acct.RefreshSealed, []byte(RefreshAAD))
 	if err != nil {
 		return nil, nil, fmt.Errorf("decrypt google token: %w", err)
 	}

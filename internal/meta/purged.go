@@ -155,3 +155,74 @@ func withSuffix(name string, i int) string {
 	}
 	return fmt.Sprintf("%s (恢复 %d)%s", name, i, ext)
 }
+
+// ShreddedPart 是彻底删除的文件在存储端留下的一个分块（主频道、备份频道各一处，备份可能没有）。
+type ShreddedPart struct {
+	ChannelID       int64
+	MessageID       int64
+	BackupChannelID *int64
+	BackupMessageID *int64
+	Created         time.Time
+}
+
+// ShredPurged 彻底删除一个已永久删除的文件：删掉 purged_files 里那一行，包裹好的文件密钥跟着没了，
+// 存储端留下的分块从此谁也解不开，也不能再找回。返回分块位置，存储端还让删的话顺手删掉。
+func (s *Store) ShredPurged(ctx context.Context, userID, id uuid.UUID) ([]ShreddedPart, error) {
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	var exists bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM purged_files WHERE id = $1 AND user_id = $2)`,
+		id, userID).Scan(&exists); err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, ErrNotFound
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT (p->>'channel_id')::bigint, (p->>'message_id')::bigint,
+		       (p->>'backup_channel_id')::bigint, (p->>'backup_message_id')::bigint,
+		       COALESCE((p->>'created_at')::timestamptz, f.purged_at)
+		FROM purged_files f, jsonb_array_elements(f.parts) p
+		WHERE f.id = $1 AND f.user_id = $2`, id, userID)
+	if err != nil {
+		return nil, err
+	}
+	parts := []ShreddedPart{}
+	for rows.Next() {
+		var p ShreddedPart
+		if err := rows.Scan(&p.ChannelID, &p.MessageID, &p.BackupChannelID, &p.BackupMessageID, &p.Created); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		parts = append(parts, p)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM purged_files WHERE id = $1 AND user_id = $2`, id, userID); err != nil {
+		return nil, err
+	}
+	return parts, tx.Commit(ctx)
+}
+
+// PurgedIDs 列出一个用户所有已永久删除的文件（全部彻底删除用）。
+func (s *Store) PurgedIDs(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := s.db.Query(ctx, `SELECT id FROM purged_files WHERE user_id = $1 ORDER BY purged_at`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}

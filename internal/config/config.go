@@ -23,9 +23,12 @@ type Config struct {
 	DatabaseURL string
 	AdminToken  string
 	MasterKey   []byte // 32 字节，用于包裹每个文件的 DEK
-	Storage     string // telegram | local
-	PartSize    int64
-	TempDir     string
+	// PreviousMasterKey 更换主密钥时填旧的（XIAOJU_PREVIOUS_MASTER_KEY）：启动时把数据库里用它加密的
+	// 全部改用 MasterKey 重新加密（internal/rekey），换完删掉这一项、旧主密钥也别留着。
+	PreviousMasterKey []byte
+	Storage           string // telegram | local
+	PartSize          int64
+	TempDir           string
 	// CORSOrigins 允许跨域访问 API 的网页来源，如 https://user.github.io；"*" 表示任意来源。
 	CORSOrigins []string
 
@@ -179,6 +182,11 @@ func Load() (*Config, error) {
 	if v := os.Getenv("XIAOJU_MASTER_KEY"); v != "" {
 		if c.MasterKey, err = hex.DecodeString(v); err != nil {
 			return nil, fmt.Errorf("XIAOJU_MASTER_KEY: %w", err)
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("XIAOJU_PREVIOUS_MASTER_KEY")); v != "" {
+		if c.PreviousMasterKey, err = hex.DecodeString(v); err != nil || len(c.PreviousMasterKey) != 32 {
+			return nil, errors.New("XIAOJU_PREVIOUS_MASTER_KEY must be 64 hex chars (32 bytes)")
 		}
 	}
 	return c, nil
