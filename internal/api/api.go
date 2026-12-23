@@ -140,6 +140,7 @@ func (s *Server) Handler() http.Handler {
 	files("GET /api/folders/{id}/children", s.listChildren)
 	files("POST /api/files", s.tracked(s.upload))
 	files("POST /api/files/known", s.knownContent)
+	files("GET /api/search", s.search)
 	files("GET /api/duplicates", s.listDuplicates)
 	files("POST /api/shares", s.createShare)
 	files("GET /api/shares", s.listShares)

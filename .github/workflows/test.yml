@@ -1,0 +1,50 @@
+name: Test
+
+# PR 合并前先跑一遍测试（以前只有推到 main、部署 Hugging Face 时才跑，坏代码要合进去以后才发现）。
+on:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: xiaoju
+          POSTGRES_PASSWORD: xiaoju
+          POSTGRES_DB: xiaoju
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U xiaoju"
+          --health-interval 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      # 缩略图测试要用 ffmpeg（没有时那几个测试会跳过）
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - run: go vet ./...
+      # -p 1：各个包的测试共用同一个测试数据库，并行跑会同时执行迁移、互相改表，所以一个包一个包地跑
+      - run: go test -p 1 ./...
+        env:
+          XIAOJU_TEST_DATABASE_URL: postgres://xiaoju:xiaoju@localhost:5432/xiaoju?sslmode=disable
+
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      # 网页是不经打包的纯 JS：至少保证没有语法错误
+      - run: for f in web/*.js; do node --check "$f" || exit 1; done

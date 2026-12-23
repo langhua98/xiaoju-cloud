@@ -53,6 +53,14 @@
     <div class="toolbar">
       <nav id="crumbs" class="crumbs" aria-label="当前位置"></nav>
       <div class="tools">
+        <label id="sort-wrap" class="sort" hidden>
+          <select id="sort-select" aria-label="排序">
+            <option value="time-desc">时间：新的在前</option>
+            <option value="time-asc">时间：旧的在前</option>
+            <option value="name">名称</option>
+            <option value="size">大小：大的在前</option>
+          </select>
+        </label>
         <button id="select-btn" type="button" class="tool">选择</button>
         <div id="view-toggle" class="view-toggle" role="group" aria-label="显示方式">
           <button type="button" data-view="grid" title="网格" aria-label="网格"><svg viewBox="0 0 20 20" fill="currentColor"><rect x="3" y="3" width="6" height="6" rx="1.2"/><rect x="11" y="3" width="6" height="6" rx="1.2"/><rect x="3" y="11" width="6" height="6" rx="1.2"/><rect x="11" y="11" width="6" height="6" rx="1.2"/></svg></button>
@@ -61,6 +69,11 @@
         <button id="folder-menu-btn" type="button" class="tool icon" hidden aria-label="文件夹操作" data-icon="more"></button>
       </div>
     </div>
+
+    <form id="search-form" class="searchbar" role="search" autocomplete="off">
+      <span data-icon="search"></span>
+      <input id="search" type="search" placeholder="搜索全部文件" aria-label="搜索全部文件" enterkeyhint="search" spellcheck="false">
+    </form>
 
     <header class="album-head">
       <h1 id="album-title">全部文件</h1>
