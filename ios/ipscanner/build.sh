@@ -1,19 +1,8 @@
 #!/bin/bash
-# 取 IPScanner 源码、写入中文、编译，成品放在 out/Payload/IPScanner.app（没签名）。
-# 用法：build.sh iphoneos|iphonesimulator。版本由环境变量 UPSTREAM、UPSTREAM_COMMIT 决定。
+# 编译 src/ 里的 IPScanner，成品放在 out/Payload/IPScanner.app（没签名）。要先跑 fetch.sh。
+# 用法：build.sh iphoneos|iphonesimulator
 set -euo pipefail
 sdk=$1
-here=$(cd "$(dirname "$0")" && pwd)
-
-git init -q src
-git -C src fetch -q --depth 1 "$UPSTREAM" "$UPSTREAM_COMMIT"
-git -C src checkout -q FETCH_HEAD
-git -C src apply "$here/source.patch"
-python3 "$here/localize.py" src
-
-sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
-xcodebuild -version
-
 case $sdk in
   iphoneos) destination="generic/platform=iOS" ;;
   iphonesimulator) destination="generic/platform=iOS Simulator" ;;

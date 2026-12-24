@@ -39,6 +39,306 @@ index 05e41ae..d6f21b2 100644
  	<key>BGTaskSchedulerPermittedIdentifiers</key>
  	<array>
  		<string>com.alain.IPScanner.refresh</string>
+diff --git a/IPScanner/Services/HostProbe.swift b/IPScanner/Services/HostProbe.swift
+new file mode 100644
+index 0000000..6ef1018
+--- /dev/null
++++ b/IPScanner/Services/HostProbe.swift
+@@ -0,0 +1,153 @@
++//
++//  HostProbe.swift
++//  IPScanner
++//
++//  Finds devices that ignore ping. iOS hides the ARP table, but the kernel still
++//  resolves every address before it sends to it: when nobody answers ARP, sendto()
++//  starts to fail with EHOSTDOWN / EHOSTUNREACH after about 5 seconds. An address
++//  that never fails belongs to a device, even when its firewall drops everything.
++
++import Darwin
++import Foundation
++
++public enum HostProbe {
++    public struct Outcome: Sendable {
++        /// Answered one of the datagrams.
++        public var answered: Set<String> = []
++        /// Resolved on the link, but stayed silent.
++        public var silent: Set<String> = []
++        /// Nobody has this address.
++        public var absent: Set<String> = []
++    }
++
++    /// Longer than the kernel keeps retrying ARP (5 tries, one per second), so that
++    /// every unused address fails at least once.
++    private static let rounds = 9
++    private static let roundMilliseconds = 1100
++
++    private static let queue = DispatchQueue(label: "com.alain.ipscanner.hostprobe", qos: .userInitiated, attributes: .concurrent)
++    private static let lock = NSLock()
++    /// Set once a sweep has seen unused addresses fail: only then does "never failed" mean anything.
++    nonisolated(unsafe) private static var failuresAreReported = false
++
++    /// Probes all `hosts` at once; takes about 10 seconds. `onAnswer` is called as soon as a host answers.
++    public static func sweep(_ hosts: [String], onAnswer: @escaping @Sendable (String) -> Void = { _ in }) async -> Outcome {
++        var outcome = await run(hosts, onAnswer: onAnswer)
++        if !outcome.absent.isEmpty {
++            lock.withLock { failuresAreReported = true }
++        }
++        // No address failed, or a router answers ARP for (nearly) all of them: silence proves nothing.
++        if outcome.absent.isEmpty || outcome.silent.count > max(16, hosts.count / 2) {
++            outcome.silent = []
++        }
++        return outcome
++    }
++
++    /// Whether a known device that ignores ping is still on the network.
++    public static func isPresent(_ host: String) async -> Bool {
++        guard lock.withLock({ failuresAreReported }) else { return false }
++        return await run([host], onAnswer: { _ in }).absent.isEmpty
++    }
++
++    private static func run(_ hosts: [String], onAnswer: @escaping @Sendable (String) -> Void) async -> Outcome {
++        await withCheckedContinuation { continuation in
++            queue.async { continuation.resume(returning: runBlocking(hosts, onAnswer: onAnswer)) }
++        }
++    }
++
++    private static func runBlocking(_ hosts: [String], onAnswer: (String) -> Void) -> Outcome {
++        var outcome = Outcome()
++        let fd = socket(AF_INET, SOCK_DGRAM, 0)
++        guard fd >= 0 else { return outcome }
++        defer { close(fd) }
++        _ = fcntl(fd, F_SETFL, O_NONBLOCK)
++
++        var names: [in_addr_t: String] = [:]
++        for host in hosts {
++            var address = in_addr()
++            if inet_pton(AF_INET, host, &address) == 1 { names[address.s_addr] = host }
++        }
++
++        var sent: [in_addr_t: Int] = [:]
++        for round in 0..<rounds {
++            let query = queries[round % queries.count]
++            for (index, target) in names.enumerated() where !outcome.answered.contains(target.value) {
++                if send(query.payload, to: target.key, port: query.port, on: fd) {
++                    sent[target.key, default: 0] += 1
++                } else if errno == EHOSTDOWN || errno == EHOSTUNREACH {
++                    outcome.absent.insert(target.value)
++                }
++                if index % 64 == 63 { usleep(5000) } // keep the send queue from overflowing
++            }
++            receive(on: fd, milliseconds: roundMilliseconds) { source in
++                guard let host = names[source], outcome.answered.insert(host).inserted else { return }
++                onAnswer(host)
++            }
++        }
++
++        outcome.absent.subtract(outcome.answered)
++        for (address, host) in names where sent[address] == rounds && !outcome.absent.contains(host) {
++            outcome.silent.insert(host)
++        }
++        outcome.silent.subtract(outcome.answered)
++        return outcome
++    }
++
++    private static func send(_ payload: [UInt8], to address: in_addr_t, port: UInt16, on fd: Int32) -> Bool {
++        var target = sockaddr_in()
++        target.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
++        target.sin_family = sa_family_t(AF_INET)
++        target.sin_port = port.bigEndian
++        target.sin_addr.s_addr = address
++        return withUnsafePointer(to: &target) { pointer in
++            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
++                sendto(fd, payload, payload.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == payload.count
++            }
++        }
++    }
++
++    /// Reports the sender of every datagram that arrives within `milliseconds`.
++    private static func receive(on fd: Int32, milliseconds: Int, _ onSource: (in_addr_t) -> Void) {
++        let deadline = DispatchTime.now().uptimeNanoseconds + UInt64(milliseconds) * 1_000_000
++        var buffer = [UInt8](repeating: 0, count: 2048)
++        while true {
++            let now = DispatchTime.now().uptimeNanoseconds
++            guard now < deadline else { return }
++            var descriptor = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
++            guard poll(&descriptor, 1, Int32((deadline - now) / 1_000_000) + 1) > 0 else { continue }
++            var source = sockaddr_in()
++            var length = socklen_t(MemoryLayout<sockaddr_in>.size)
++            let count = withUnsafeMutablePointer(to: &source) { pointer in
++                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
++                    recvfrom(fd, &buffer, buffer.count, 0, $0, &length)
++                }
++            }
++            if count >= 0 { onSource(source.sin_addr.s_addr) }
++        }
++    }
++
++    // MARK: - Queries
++
++    /// Harmless questions that many devices answer, sent straight to each address
++    /// (multicast needs an entitlement that sideloaded apps cannot have).
++    private static let queries: [(port: UInt16, payload: [UInt8])] = [
++        (5353, mdnsServices), // Apple devices, printers, Chromecast, smart home
++        (137, netbiosStatus), // Windows, Samba
++        (1900, ssdpSearch)    // routers, TVs, consoles, NAS
++    ]
++
++    /// PTR _services._dns-sd._udp.local, unicast answer wanted.
++    private static let mdnsServices: [UInt8] =
++        [0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]
++        + ["_services", "_dns-sd", "_udp", "local"].flatMap { [UInt8($0.utf8.count)] + Array($0.utf8) }
++        + [0, 0, 12, 0x80, 1]
++
++    /// Node status request for "*".
++    private static let netbiosStatus: [UInt8] =
++        [0, 2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 32] + Array("CK".utf8) + [UInt8](repeating: 65, count: 30)
++        + [0, 0, 0x21, 0, 1]
++
++    private static let ssdpSearch = Array(
++        "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\nST: ssdp:all\r\n\r\n".utf8
++    )
++}
+diff --git a/IPScanner/Services/NetworkScannerCoordinator.swift b/IPScanner/Services/NetworkScannerCoordinator.swift
+index aceced9..0df7a81 100644
+--- a/IPScanner/Services/NetworkScannerCoordinator.swift
++++ b/IPScanner/Services/NetworkScannerCoordinator.swift
+@@ -105,7 +105,12 @@ public actor NetworkScannerCoordinator {
+                 let bonjour = BonjourDiscoveryService()
+                 let bonjourTask = Task { () -> [String: String] in
+                     guard includeBonjour else { return [:] }
+-                    return await bonjour.resolveHostnames(for: targetIPSet, duration: 5.0)
++                    return await bonjour.resolveHostnames(for: targetIPSet, duration: 10.0)
++                }
++                let probeTask = Task {
++                    await HostProbe.sweep(targetAddressStrings) { ip in
++                        continuation.yield(.device(store.update(ip: ip)))
++                    }
+                 }
+ 
+                 // 1. Concurrent ICMP ping sweep with immediate streaming as IPs respond.
+@@ -164,14 +169,23 @@ public actor NetworkScannerCoordinator {
+                     return
+                 }
+ 
+-                // 3. Fast TCP probe fallback for hosts that did not respond to ICMP ping or ARP
+-                let discoveredIPs = Set(store.all().map(\.ip))
++                // Devices that are on the link but answer nothing (firewall, stealth mode)
++                let probe = await probeTask.value
++                for ip in probe.silent where store.get(ip) == nil {
++                    continuation.yield(.device(store.update(ip: ip)))
++                }
++
++                // 3. TCP probe fallback for the rest, a few hosts at a time
++                let discoveredIPs = Set(store.all().map(\.ip)).union(probe.absent)
+                 let remainingIPs = targetAddressStrings.filter { !discoveredIPs.contains($0) }
++                let tcpSlots = AsyncSemaphore(count: 12)
+                 if !remainingIPs.isEmpty {
+                     await withTaskGroup(of: String?.self) { group in
+                         for ip in remainingIPs {
+                             group.addTask {
+-                                if await PortScanService.isHostReachable(host: ip, timeout: 0.3) {
++                                await tcpSlots.wait()
++                                defer { tcpSlots.signal() }
++                                if await PortScanService.isHostReachable(host: ip, timeout: 0.8) {
+                                     return ip
+                                 }
+                                 return nil
+diff --git a/IPScanner/Services/PortScanService.swift b/IPScanner/Services/PortScanService.swift
+index 77fa554..0864a61 100644
+--- a/IPScanner/Services/PortScanService.swift
++++ b/IPScanner/Services/PortScanService.swift
+@@ -98,7 +98,7 @@ public actor PortScanService {
+     /// Common ports across web, IoT, smart home, media, and network devices.
+     public static let commonProbePorts: [UInt16] = [
+         80, 443, 8080, 8000, 8443, 5000, 22, 53, 445, 139,
+-        5353, 6668, 1883, 8008, 8009, 9000, 9100, 631, 5900, 3389, 7000
++        5353, 6668, 1883, 8008, 8009, 9000, 9100, 631, 5900, 3389, 7000, 62078
+     ]
+ 
+     /// Probes a host across common TCP ports with a short timeout to check if it is active.
+@@ -110,11 +110,12 @@ public actor PortScanService {
+         await withTaskGroup(of: Bool.self) { group in
+             for port in probePorts {
+                 group.addTask {
+-                    await isOpen(host: host, port: port, timeout: timeout)
++                    // A refused connection is an answer too: something is there.
++                    await connect(host: host, port: port, timeout: timeout) != .noAnswer
+                 }
+             }
+-            for await isOpen in group {
+-                if isOpen {
++            for await hasAnswered in group {
++                if hasAnswered {
+                     group.cancelAll()
+                     return true
+                 }
+@@ -125,25 +126,38 @@ public actor PortScanService {
+ 
+     /// Checks whether a TCP connection to host:port succeeds within `timeout`.
+     public static func isOpen(host: String, port: UInt16, timeout: TimeInterval) async -> Bool {
+-        guard let nwPort = NWEndpoint.Port(rawValue: port) else { return false }
++        await connect(host: host, port: port, timeout: timeout) == .open
++    }
++
++    private enum ConnectResult {
++        case open, refused, noAnswer
++    }
++
++    private static func connect(host: String, port: UInt16, timeout: TimeInterval) async -> ConnectResult {
++        guard let nwPort = NWEndpoint.Port(rawValue: port) else { return .noAnswer }
+         let connection = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .tcp)
+         let resumeOnce = ResumeOnce()
+ 
+-        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
++        return await withCheckedContinuation { (continuation: CheckedContinuation<ConnectResult, Never>) in
+             connection.stateUpdateHandler = { state in
+                 switch state {
+                 case .ready:
+                     resumeOnce.run {
+-                        continuation.resume(returning: true)
++                        continuation.resume(returning: .open)
++                        connection.cancel()
++                    }
++                case .waiting(.posix(.ECONNREFUSED)), .failed(.posix(.ECONNREFUSED)):
++                    resumeOnce.run {
++                        continuation.resume(returning: .refused)
+                         connection.cancel()
+                     }
+                 case .failed:
+                     resumeOnce.run {
+-                        continuation.resume(returning: false)
++                        continuation.resume(returning: .noAnswer)
+                         connection.cancel()
+                     }
+                 case .cancelled:
+-                    resumeOnce.run { continuation.resume(returning: false) }
++                    resumeOnce.run { continuation.resume(returning: .noAnswer) }
+                 default:
+                     break
+                 }
+@@ -154,7 +168,7 @@ public actor PortScanService {
+             DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
+                 resumeOnce.run {
+                     connection.cancel()
+-                    continuation.resume(returning: false)
++                    continuation.resume(returning: .noAnswer)
+                 }
+             }
+         }
+diff --git a/IPScanner/ViewModels/ScanViewModel.swift b/IPScanner/ViewModels/ScanViewModel.swift
+index 8f9c088..89eb249 100644
+--- a/IPScanner/ViewModels/ScanViewModel.swift
++++ b/IPScanner/ViewModels/ScanViewModel.swift
+@@ -302,7 +302,8 @@ final class ScanViewModel {
+                         if let currentMAC = ARPTableService.macAddress(for: ip), ARPTableService.isValidMAC(currentMAC) {
+                             return (ip, true)
+                         }
+-                        return (ip, false)
++                        // 4. Still on the link, but silent (found the same way by the scan)
++                        return (ip, await HostProbe.isPresent(ip))
+                     }
+                 }
+ 
 diff --git a/IPScanner/Views/ScanList/ScanListView.swift b/IPScanner/Views/ScanList/ScanListView.swift
 index 46b9fba..f57d6bf 100644
 --- a/IPScanner/Views/ScanList/ScanListView.swift

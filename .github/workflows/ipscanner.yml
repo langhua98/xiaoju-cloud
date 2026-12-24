@@ -27,6 +27,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+      - run: ios/ipscanner/fetch.sh
+      - run: ios/ipscanner/probe_test.sh
       - run: ios/ipscanner/build.sh iphoneos
       - name: Package the IPA
         run: |
@@ -52,6 +54,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+      - run: ios/ipscanner/fetch.sh
       - run: ios/ipscanner/build.sh iphonesimulator
       # 系统语言保持英文，截图里应该还是中文；只打开，不扫描
       - name: Open it in the simulator
