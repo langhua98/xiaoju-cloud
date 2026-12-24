@@ -6,6 +6,7 @@
 
 - `zh-Hans.json`：中文译文；
 - `localize.py`：把译文写进源码的翻译表，漏翻或占位符对不上会报错；
+- `build.sh`：取源码、汉化、编译；
 - `source.patch`：关掉 iCloud 同步（自己签名没有这个权限），把几处写死的文字改成可翻译的。
 
 推送到 `main` 以外的分支，或手动运行 Actions 里的「Build IPScanner (Chinese)」，会重新编译并覆盖 Release「ipscanner」。
