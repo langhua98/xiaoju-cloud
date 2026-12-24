@@ -11,6 +11,11 @@ let subnet = (1...254).map { "10.99.0.\($0)" }
 let start = Date()
 let outcome = await HostProbe.sweep(subnet)
 print("用时 \(Int(Date().timeIntervalSince(start))) 秒，回应 \(outcome.answered.sorted())，沉默 \(outcome.silent.sorted())，没人用 \(outcome.absent.count) 个")
+if getuid() != 0 {
+    // 被拦下时不能说"没人用"；万一没被拦，就该找到那两台沉默的设备
+    check(outcome.absent.isEmpty || outcome.silent.count == 2, "没有本地网络权限时不下结论")
+    exit(failures == 0 ? 0 : 1)
+}
 check(outcome.answered == ["10.99.0.1"], "回应查询的设备")
 check(outcome.silent == ["10.99.0.50", "10.99.0.51"], "在线但不回应的设备")
 check(outcome.absent.count == 251, "没人用的地址")

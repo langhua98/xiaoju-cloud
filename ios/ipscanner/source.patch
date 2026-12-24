@@ -41,10 +41,10 @@ index 05e41ae..d6f21b2 100644
  		<string>com.alain.IPScanner.refresh</string>
 diff --git a/IPScanner/Services/HostProbe.swift b/IPScanner/Services/HostProbe.swift
 new file mode 100644
-index 0000000..6ef1018
+index 0000000..fd4f0f6
 --- /dev/null
 +++ b/IPScanner/Services/HostProbe.swift
-@@ -0,0 +1,153 @@
+@@ -0,0 +1,173 @@
 +//
 +//  HostProbe.swift
 +//  IPScanner
@@ -71,15 +71,18 @@ index 0000000..6ef1018
 +    /// every unused address fails at least once.
 +    private static let rounds = 9
 +    private static let roundMilliseconds = 1100
++    /// How long a sweep waits for the user to answer the local network prompt.
++    private static let permissionRounds = 30
 +
 +    private static let queue = DispatchQueue(label: "com.alain.ipscanner.hostprobe", qos: .userInitiated, attributes: .concurrent)
 +    private static let lock = NSLock()
 +    /// Set once a sweep has seen unused addresses fail: only then does "never failed" mean anything.
 +    nonisolated(unsafe) private static var failuresAreReported = false
 +
-+    /// Probes all `hosts` at once; takes about 10 seconds. `onAnswer` is called as soon as a host answers.
++    /// Probes all `hosts` at once; takes about 10 seconds, plus the time until the user allows local
++    /// network access. `onAnswer` is called as soon as a host answers.
 +    public static func sweep(_ hosts: [String], onAnswer: @escaping @Sendable (String) -> Void = { _ in }) async -> Outcome {
-+        var outcome = await run(hosts, onAnswer: onAnswer)
++        var outcome = await run(hosts, waitForPermission: true, onAnswer: onAnswer)
 +        if !outcome.absent.isEmpty {
 +            lock.withLock { failuresAreReported = true }
 +        }
@@ -93,16 +96,22 @@ index 0000000..6ef1018
 +    /// Whether a known device that ignores ping is still on the network.
 +    public static func isPresent(_ host: String) async -> Bool {
 +        guard lock.withLock({ failuresAreReported }) else { return false }
-+        return await run([host], onAnswer: { _ in }).absent.isEmpty
++        return await run([host], waitForPermission: false, onAnswer: { _ in }).absent.isEmpty
 +    }
 +
-+    private static func run(_ hosts: [String], onAnswer: @escaping @Sendable (String) -> Void) async -> Outcome {
++    private static func run(
++        _ hosts: [String],
++        waitForPermission: Bool,
++        onAnswer: @escaping @Sendable (String) -> Void
++    ) async -> Outcome {
 +        await withCheckedContinuation { continuation in
-+            queue.async { continuation.resume(returning: runBlocking(hosts, onAnswer: onAnswer)) }
++            queue.async {
++                continuation.resume(returning: runBlocking(hosts, waitForPermission: waitForPermission, onAnswer: onAnswer))
++            }
 +        }
 +    }
 +
-+    private static func runBlocking(_ hosts: [String], onAnswer: (String) -> Void) -> Outcome {
++    private static func runBlocking(_ hosts: [String], waitForPermission: Bool, onAnswer: (String) -> Void) -> Outcome {
 +        var outcome = Outcome()
 +        let fd = socket(AF_INET, SOCK_DGRAM, 0)
 +        guard fd >= 0 else { return outcome }
@@ -113,6 +122,17 @@ index 0000000..6ef1018
 +        for host in hosts {
 +            var address = in_addr()
 +            if inet_pton(AF_INET, host, &address) == 1 { names[address.s_addr] = host }
++        }
++
++        // Without local network permission every send fails at once, except to this device itself.
++        // That says nothing about the hosts, so wait for the user's answer instead of counting it.
++        if waitForPermission && names.count > 2 {
++            var waited = 0
++            while names.keys.filter({ !send([0], to: $0, port: 9, on: fd) }).count >= names.count - 1 {
++                waited += 1
++                guard waited < permissionRounds else { return outcome }
++                usleep(1_000_000)
++            }
 +        }
 +
 +        var sent: [in_addr_t: Int] = [:]
