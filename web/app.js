@@ -1860,18 +1860,22 @@ async function signedURL(f, inline) {
   return (await signedLink(f)).url + (inline ? "&inline=1" : "");
 }
 
-// 签名链接：{url: 原图, preview: 大图预览（照片、视频才有）, stream: 视频走中转的播放地址（有中转时才有，已是完整地址）}
-async function signedLink(f) {
-  const path = `/api/files/${f.id}/link`;
+// 签名链接：{url: 原图, preview: 大图预览（照片、视频才有）, stream: 走中转的原文件地址（有中转时才有，已是完整地址）}
+// 大图预览在中转能做时也是中转的完整地址（机房里缩小，不经过家里电脑的上传带宽），否则是相对地址。
+// prefetch：看大图时提前取左右几张用；开了格子口令时服务端不给（不算“看了几张”），返回 null。
+async function signedLink(f, prefetch) {
+  const path = `/api/files/${f.id}/link${prefetch ? "?prefetch=1" : ""}`;
   let res;
   try {
     res = await request("POST", path);
   } catch (err) {
+    if (prefetch) return null;
     if (err.code !== "grid_required") throw err;
     if (!(await gridGate())) throw new HttpError(0, "", "grid_cancelled"); // 已退出登录
     res = await request("POST", path);
   }
-  return { url: state.api + res.url, preview: res.preview ? state.api + res.preview : "", stream: res.stream || "" };
+  const abs = (u) => (/^https?:/.test(u) ? u : state.api + u);
+  return { url: abs(res.url), preview: res.preview ? abs(res.preview) : "", stream: res.stream || "" };
 }
 
 async function download(f) {
@@ -2849,6 +2853,8 @@ async function showFull(slide, media, f) {
   }
   if (!still()) return;
   const src = `${link.url}&inline=1`;
+  // 原图有中转时也走中转（放大看细节、浏览器能直接显示的原图）
+  const original = link.stream && kind === "img" ? `${link.stream}&inline=1` : src;
   if (kind === "video") {
     spin.remove();
     // 有中转时走中转（机房直接从 Telegram 取，不受家里电脑上传带宽限制）；中转出问题再换回直接播
@@ -2864,8 +2870,9 @@ async function showFull(slide, media, f) {
     img.src = url;
   });
   let img = link.preview ? await load(link.preview) : null;
-  if (img && kind === "img") img.dataset.original = src; // 放大时换原图
-  if (!img && kind === "img") img = await load(src); // 没有预览（服务端做不了）：直接看原图
+  if (img && kind === "img") img.dataset.original = original; // 放大时换原图
+  if (!img && kind === "img") img = await load(original); // 没有预览（服务端做不了）：直接看原图
+  if (!img && kind === "img" && original !== src) img = await load(src); // 中转出问题：从家里电脑取
   if (!still()) return;
   spin.remove();
   if (!img) {
@@ -2875,6 +2882,28 @@ async function showFull(slide, media, f) {
   media.replaceChildren(img);
   if (f.live) slide.append(liveButton(slide, media, f));
   if (vw.zoom.s > 1.6) upgradeToOriginal();
+  prefetchNeighbors();
+}
+
+// 看大图时提前取左右各两张的大图预览：滑过去马上就有，不用再等家里电脑或中转。
+// 只取预览（几百 KB），不取原图；开了格子口令时服务端不给，就不提前取。
+const prefetched = new Set();
+function prefetchNeighbors() {
+  const at = vw.index;
+  for (const d of [1, -1, 2, -2]) {
+    const f = vw.items[at + d];
+    if (!f || prefetched.has(f.id) || !f.thumb || f.private && !state.unlocked) continue;
+    if (!/^(image|video)\//.test(f.mime || "")) continue;
+    prefetched.add(f.id);
+    (async () => {
+      if (!(f._link && Date.now() < f._linkUntil)) {
+        const link = await signedLink(f, true).catch(() => null);
+        if (!link) { prefetched.delete(f.id); return; }
+        Object.assign(f, { _link: link, _linkUntil: Date.now() + 5 * 3600e3 });
+      }
+      if (f._link.preview) Object.assign(new Image(), { decoding: "async" }).src = f._link.preview;
+    })();
+  }
 }
 
 // 大图里的“实况”：点一下在照片上播放那段视频（静音、播完回到照片），再点停下

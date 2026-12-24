@@ -343,9 +343,14 @@ make test-integration   # 含 PostgreSQL 集成测试（需要 make db）
 `internal/relay`：另一台机房里的服务（Hugging Face Space，`XIAOJU_RELAY_UPSTREAM=<家里电脑地址>`）只做视频中转，
 不连数据库：手机拿着电脑签的链接 `/rl/{id}?exp&sig` 来，中转向电脑 `GET /relay/files/{id}?exp&sig`（带 `X-Relay-Key`，
 由管理员令牌算出）要索引（分块位置 + 包裹过的 DEK），用主密钥解开，直接从 Telegram 读分块、解密、按 Range 发回去。
-电脑上设 `XIAOJU_RELAY_URL=<中转地址>` 后，视频的 `POST /api/files/{id}/link` 多给一个 `stream`；电脑每 5 分钟检查中转
+电脑上设 `XIAOJU_RELAY_URL=<中转地址>` 后，视频（和照片的原图）的 `POST /api/files/{id}/link` 多给一个 `stream`；电脑每 5 分钟检查中转
 （顺便防止 Space 休眠），不在线时不给 `stream`。网页、App 有 `stream` 先用它，播不了再换回 `url`。部署见
 [deploy/windows/README.md](deploy/windows/README.md#视频中转看视频快)（仓库变量 `HF_DEPLOY=relay`）。
+
+照片大图也走中转：中转上另有 `GET /rp/{id}?exp&sig`（和 `/rl/` 同一个签名），从 Telegram 取原图、在机房里缩小成最长边 1600 的 JPEG
+（`internal/relay/preview.go`，只缓存在中转内存里约 128MB）。新版中转的 `/healthz` 回 `ok previews`，电脑看到才把 `link` 的
+`preview` 换成中转的完整地址，否则照旧是家里电脑的 `/pv/`。网页看大图时还会用 `link?prefetch=1` 提前取左右各两张的大图
+（开了格子口令时服务端回 409 `no_prefetch`，不提前取，也不算“看了几张”）。
 
 直播中转：中转上另有 `GET /live?room&role&exp&sig`，和 `/api/agent/v1/stream` 是同一个直播通道（只在中转内存里转）。
 中转不认 agent 令牌，由电脑发 5 分钟有效的通行证：`GET /api/agent/v1/stream/relay?room=&role=pub|sub`

@@ -27,8 +27,33 @@ func TestStreamLink(t *testing.T) {
 	if got, want := s.streamLink(video, "x=1"), "https://relay.example/rl/"+video.ID.String()+"?x=1"; got != want {
 		t.Fatalf("stream link %q, want %q", got, want)
 	}
-	if s.streamLink(&meta.File{ID: uuid.New(), Mime: "image/jpeg"}, "x=1") != "" {
-		t.Fatal("stream link for a photo")
+	// 照片的原图也走中转；别的文件不走
+	if s.streamLink(&meta.File{ID: uuid.New(), Mime: "image/jpeg"}, "x=1") == "" {
+		t.Fatal("no stream link for a photo")
+	}
+	if s.streamLink(&meta.File{ID: uuid.New(), Mime: "application/pdf"}, "x=1") != "" {
+		t.Fatal("stream link for a pdf")
+	}
+}
+
+func TestPreviewLink(t *testing.T) {
+	photo := &meta.File{ID: uuid.New(), Mime: "image/heic"}
+	local := "/pv/" + photo.ID.String() + "?x=1"
+	if got := New(nil, Options{Token: "t"}).previewLink(photo, "x=1"); got != local {
+		t.Fatalf("no relay: %q", got)
+	}
+	s := New(nil, Options{Token: "t", RelayURL: "https://relay.example"})
+	s.videoRelay.ok.Store(true)
+	if got := s.previewLink(photo, "x=1"); got != local { // 老版本的中转做不了大图
+		t.Fatalf("relay without previews: %q", got)
+	}
+	s.videoRelay.previews.Store(true)
+	if got, want := s.previewLink(photo, "x=1"), "https://relay.example/rp/"+photo.ID.String()+"?x=1"; got != want {
+		t.Fatalf("relay with previews: %q, want %q", got, want)
+	}
+	s.videoRelay.ok.Store(false)
+	if got := s.previewLink(photo, "x=1"); got != local {
+		t.Fatalf("relay offline: %q", got)
 	}
 }
 

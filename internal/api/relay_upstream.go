@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -21,9 +22,10 @@ import (
 // 每 5 分钟看一次中转在不在（顺便让 Hugging Face 的 Space 别睡着）；不在时不给 stream，客户端照旧直接播。
 
 type relayState struct {
-	url string
-	key string
-	ok  atomic.Bool
+	url      string
+	key      string
+	ok       atomic.Bool
+	previews atomic.Bool // 中转能做照片大图（/rp/，新版中转的 /healthz 回 "ok previews"）
 }
 
 func newRelayState(url, token string) *relayState {
@@ -46,11 +48,14 @@ func (s *Server) RunRelayCheck(ctx context.Context, every time.Duration) {
 		if err != nil {
 			return
 		}
-		ok := false
+		ok, previews := false, false
 		if resp, err := client.Do(req); err == nil {
 			ok = resp.StatusCode == http.StatusOK
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
+			previews = ok && strings.Contains(string(body), "previews")
 			resp.Body.Close()
 		}
+		r.previews.Store(previews)
 		if ok != r.ok.Swap(ok) && s.log != nil {
 			s.log.Info("video relay", "url", r.url, "online", ok)
 		}
@@ -68,13 +73,22 @@ func (s *Server) RunRelayCheck(ctx context.Context, every time.Duration) {
 	}
 }
 
-// streamLink：视频走中转的播放地址；没配置中转、中转不在线或者不是视频时返回空。
+// streamLink：视频、照片走中转的原文件地址；没配置中转、中转不在线或者不是视频、照片时返回空。
 func (s *Server) streamLink(f *meta.File, query string) string {
 	r := s.videoRelay
-	if r == nil || !r.ok.Load() || !strings.HasPrefix(f.Mime, "video/") {
+	if r == nil || !r.ok.Load() || !strings.HasPrefix(f.Mime, "video/") && !strings.HasPrefix(f.Mime, "image/") {
 		return ""
 	}
 	return r.url + "/rl/" + f.ID.String() + "?" + query
+}
+
+// previewLink：照片、视频的大图预览地址。中转在线并且能做大图时走中转（机房从 Telegram 取原图缩小，
+// 不经过家里电脑的上传带宽），否则走家里电脑的 /pv/。
+func (s *Server) previewLink(f *meta.File, query string) string {
+	if r := s.videoRelay; r != nil && r.ok.Load() && r.previews.Load() {
+		return r.url + "/rp/" + f.ID.String() + "?" + query
+	}
+	return "/pv/" + f.ID.String() + "?" + query
 }
 
 // relayStream 签一个 6 小时的下载签名（和网页的下载链接一样），返回走中转的播放地址；用不了中转时返回空。
