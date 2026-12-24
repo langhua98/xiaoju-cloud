@@ -5,8 +5,8 @@ import UniformTypeIdentifiers
 
 // 小桔备份（测试版）：打开 PhotoKit 的后台上传扩展（iOS 26.1 起苹果开放给第三方备份 App 的接口），
 // 之后系统在后台把新拍的照片、视频交给扩展（Extension/BackgroundUploadExtension.swift）传进小桔云盘的「相册」。
-// 底栏按内容分：「照片」「相簿」「文件」直接看云盘（登录见 LoginView.swift），「我的」放空间、回收站这些不常用的。
-// 备份不占底栏：每页右上角的进度环（BackupRing）点开就是备份中心（BackupView.swift）。
+// 底栏按内容分：「照片」「相簿」「文件」直接看云盘（登录见 LoginView.swift），「我的」放空间、回收站这些不常用的，
+// 右边的放大镜搜整个云盘（SearchView.swift）。备份不占底栏：每页右上角的备份状态（BackupPill）点开就是备份中心（BackupView.swift）。
 @main
 struct XiaojuBackupApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
@@ -27,17 +27,16 @@ struct XiaojuBackupApp: App {
 
 struct RootView: View {
     @ObservedObject private var cloud = Cloud.shared
+    @ObservedObject private var nav = AppNav.shared
 
     var body: some View {
-        TabView {
-            signedIn { PhotosView() }
-                .tabItem { Label("照片", systemImage: "photo.on.rectangle") }
-            signedIn { CloudAlbumsView() }
-                .tabItem { Label("相簿", systemImage: "rectangle.stack") }
-            signedIn { FilesView() }
-                .tabItem { Label("文件", systemImage: "folder") }
-            MeView()
-                .tabItem { Label("我的", systemImage: "person.crop.circle") }
+        TabView(selection: $nav.page) {
+            Tab("照片", systemImage: "photo.on.rectangle", value: AppNav.Page.photos) { signedIn { PhotosView() } }
+            Tab("相簿", systemImage: "rectangle.stack", value: AppNav.Page.albums) { signedIn { CloudAlbumsView() } }
+            Tab("文件", systemImage: "folder", value: AppNav.Page.files) { signedIn { FilesView() } }
+            Tab("我的", systemImage: "person.crop.circle", value: AppNav.Page.me) { MeView() }
+            // 底栏右边单独的放大镜，点开后搜索框在底部
+            Tab("搜索", systemImage: "magnifyingglass", value: AppNav.Page.search, role: .search) { signedIn { SearchView() } }
         }
         .tint(.brand)
         .sheet(item: $cloud.gridPrompt) { _ in GridGateView() }

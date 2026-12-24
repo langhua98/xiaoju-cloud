@@ -1,7 +1,7 @@
 import LocalAuthentication
 import SwiftUI
 
-// 「相簿」页：云盘「相册」下面的每个相册（手机上按相册备份的、网页上建的），加上「隐藏相册」和其他私密文件夹。
+// 「相簿」页：最上面一排「自动整理」（地图、自拍、截图……，按自动标签分，不用自己建）；下面是云盘「相册」下面的每个相册（手机上按相册备份的、网页上建的），加上「隐藏相册」和其他私密文件夹。
 // 私密的封面打码，点开要先过 Face ID。
 struct CloudAlbumsView: View {
     @ObservedObject private var cloud = Cloud.shared
@@ -10,6 +10,15 @@ struct CloudAlbumsView: View {
     @State private var error = ""
     @State private var unlocked = Set<String>()
     @State private var opened: CloudItem?
+    @State private var tags: [TagCount] = []
+    @State private var naming = false
+    @State private var newName = ""
+
+    // 「自动整理」里排的标签和先后；一张都没有的不显示
+    private var auto: [TagCount] {
+        ["自拍", "截图", "录屏", "视频", "微信"].compactMap { name in tags.first { $0.name == name } }
+    }
+    private var places: [TagCount] { tags.filter { $0.kind == "place" } }
 
     private let columns = [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
 
@@ -18,6 +27,27 @@ struct CloudAlbumsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     if !error.isEmpty { Text(error).font(.footnote).foregroundStyle(.red) }
+                    if !auto.isEmpty || !places.isEmpty {
+                        Text("自动整理").font(.title3.bold())
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(alignment: .top, spacing: 12) {
+                                if let first = places.first {
+                                    NavigationLink(value: AppNav.Route.map) {
+                                        TagCard(title: "地点", count: "\(places.count) 个地方", cover: first.cover, symbol: "map.fill")
+                                    }
+                                }
+                                ForEach(auto) { t in
+                                    NavigationLink(value: AppNav.Route.library(.tag(t.name))) {
+                                        TagCard(title: t.name, count: t.countText, cover: t.cover, symbol: t.look.symbol)
+                                    }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.horizontal, 16)
+                        }
+                        .padding(.horizontal, -16)
+                        if !albums.isEmpty { Text("我的相簿").font(.title3.bold()) }
+                    }
                     if albums.isEmpty && hidden.isEmpty && error.isEmpty {
                         Text("还没有相簿。在「备份 → 备份哪些照片」里打开手机上的相册，就会在这里出现。")
                             .font(.callout).foregroundStyle(.secondary)
@@ -35,9 +65,25 @@ struct CloudAlbumsView: View {
                 .padding(16)
             }
             .navigationTitle("相簿")
-            .toolbar { BackupRing() }
-            .refreshable { await Task { await load() }.value }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) { BackupPill() }
+                ToolbarSpacer(.fixed, placement: .topBarTrailing)
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("新建相簿", systemImage: "plus") {
+                        newName = ""
+                        naming = true
+                    }
+                }
+            }
+            .alert("新建相簿", isPresented: $naming) {
+                TextField("名字", text: $newName)
+                Button("取消", role: .cancel) {}
+                Button("好") { Task { await create() } }
+            }
+            .routes()
+            .refreshable { await Task { await load(); await loadTags() }.value }
             .task { if albums.isEmpty { await load() } }
+            .task { await loadTags() }
             .navigationDestination(item: $opened) { AlbumDetailView(album: $0) }
         }
     }
@@ -81,6 +127,29 @@ struct CloudAlbumsView: View {
         return parts.isEmpty ? "空" : parts.joined(separator: "，")
     }
 
+    // 老云盘没有这个接口：不显示「自动整理」
+    private func loadTags() async {
+        if let t = try? await cloud.tags() { tags = t }
+    }
+
+    // 建在云盘「相册」下面
+    private func create() async {
+        let name = newName.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty else { return }
+        do {
+            var parent = try await cloud.rootFolder(named: "相册")
+            if parent == nil {
+                try await cloud.send("POST", "/api/folders", json: ["name": "相册"])
+                parent = try await cloud.rootFolder(named: "相册")
+            }
+            guard let parent else { return }
+            try await cloud.send("POST", "/api/folders", json: ["name": name, "parent_id": parent.id])
+            await load()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
     private func load() async {
         do {
             let root = try await cloud.children(of: nil)
@@ -99,28 +168,15 @@ struct CloudAlbumsView: View {
 
 struct AlbumDetailView: View {
     let album: CloudItem
-    @State private var items: [CloudItem] = []
-    @State private var loading = true
-    @State private var next: Int? // 下一批从第几个开始；nil = 取完了
+    @StateObject private var feed: GalleryFeed
+
+    init(album: CloudItem) {
+        self.album = album
+        _feed = StateObject(wrappedValue: GalleryFeed(folder: { album.id }))
+    }
 
     var body: some View {
-        MediaGallery(items: items, title: album.name, emptyText: loading ? "正在加载…" : "这个相簿是空的", reload: load,
-                     more: next == nil ? nil : loadMore)
-            .task { await load() }
-    }
-
-    private func load() async {
-        loading = true
-        defer { loading = false }
-        guard let page = try? await Cloud.shared.childrenPage(of: album.id, offset: 0) else { return }
-        items = page.items.filter(\.isMedia)
-        next = page.next
-    }
-
-    private func loadMore() async {
-        guard let at = next, let page = try? await Cloud.shared.childrenPage(of: album.id, offset: at), next == at else { return }
-        items = Cloud.merge(items, page.items.filter(\.isMedia))
-        next = page.next
+        FeedGallery(feed: feed, title: album.name, emptyText: "这个相簿是空的")
     }
 }
 
