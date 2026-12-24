@@ -253,6 +253,8 @@ function openLogin(message) {
 }
 
 async function logout(message) {
+  // 自己点「退出登录」时，连同存下的缩略图一起清掉（登录过期被退出时留着，下次登录还能用）
+  if (!message) globalThis.caches?.delete("xiaoju-thumbs-v1").catch(() => {});
   state.token = "";
   state.session = "";
   tabSession("clear");
@@ -5272,3 +5274,8 @@ $("#login-update-btn").addEventListener("click", updateNow);
 checkWebVersion();
 // iPhone 上切到别的 App 再回来，页面不会重新加载：回到前台时再查一次
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") checkWebVersion(); });
+
+// 缩略图按文件存进浏览器（web/sw.js），过了 6 小时地址变了也不用重下
+if ("serviceWorker" in navigator && location.protocol === "https:") {
+  navigator.serviceWorker.register("sw.js").catch(() => { /* 不支持就照旧按地址缓存 */ });
+}

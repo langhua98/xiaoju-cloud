@@ -219,7 +219,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("/mcp", s.cors(s.requireAgent(s.mcp)))
 	// 签名下载链接不需要请求头认证，浏览器可以直接打开、<video> 可以直接播放。
 	mux.HandleFunc("GET /dl/{id}", s.tracked(s.signedDownload))
-	mux.HandleFunc("GET /thumb/{id}", s.thumbnail)
+	// 带上跨域头：网页的 Service Worker（web/sw.js）要看到状态码，才知道哪些缩略图能存下来
+	mux.Handle("GET /thumb/{id}", s.cors(http.HandlerFunc(s.thumbnail)))
 	mux.HandleFunc("GET /pv/{id}", s.signedPreview)
 	// 视频中转来要索引（见 relay_upstream.go）
 	mux.HandleFunc("GET /relay/files/{id}", s.relayIndex)

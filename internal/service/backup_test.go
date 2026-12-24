@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -351,5 +352,106 @@ func TestBackupSyncUsesEveryBot(t *testing.T) {
 	}
 	if backup.most != 3 {
 		t.Fatalf("copied %d parts at once, want 3 (one per bot)", backup.most)
+	}
+}
+
+// copier 在本地驱动上模拟「在存储端直接复制」（Telegram 的转发）：从主存储读出来写进备份，记下用了几次。
+// fail 时像备份 Bot 不在主频道里那样报错；corrupt 时复制出的内容是坏的。
+type copier struct {
+	storage.Driver
+	from    storage.Driver
+	mu      sync.Mutex
+	calls   int
+	fail    bool
+	corrupt bool
+}
+
+func (c *copier) Copy(ctx context.Context, src storage.Location) (storage.Location, int64, error) {
+	c.mu.Lock()
+	c.calls++
+	fail, corrupt := c.fail, c.corrupt
+	c.mu.Unlock()
+	if fail {
+		return storage.Location{}, 0, errors.New("source channel not visible to this bot")
+	}
+	r, err := c.from.ReadRange(ctx, src, 0, 1<<30)
+	if err != nil {
+		return storage.Location{}, 0, err
+	}
+	b, err := io.ReadAll(r)
+	r.Close()
+	if err != nil {
+		return storage.Location{}, 0, err
+	}
+	if corrupt {
+		b[0] ^= 0xff
+	}
+	loc, err := c.Put(ctx, storage.PutRequest{Name: "copy", Body: bytes.NewReader(b), Size: int64(len(b))})
+	return loc, int64(len(b)), err
+}
+
+func TestBackupCopyInStorage(t *testing.T) {
+	url := os.Getenv("XIAOJU_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("XIAOJU_TEST_DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	pool := isolatedDB(t, ctx, url)
+	if _, err := db.MigrateUp(ctx, pool, migrations.FS); err != nil {
+		t.Fatal(err)
+	}
+	store := meta.NewStore(pool)
+	userID, _ := store.EnsureUser(ctx, "copy-test")
+	primary, _ := local.New(t.TempDir())
+	backupDir, _ := local.New(t.TempDir())
+	cp := &copier{Driver: backupDir, from: primary}
+	master, _ := crypto.NewKey()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	svc := New(store, primary, Options{MasterKey: master, PartSize: 1000, TempDir: t.TempDir(), Log: log, Backup: cp})
+	upload := func(n int) *meta.File {
+		t.Helper()
+		f, err := svc.Upload(ctx, UploadRequest{UserID: userID, Name: "f" + strconv.Itoa(n), Body: bytes.NewReader(randBytes(n))})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+
+	// 1. 能直接复制：全部用复制，内容核对通过
+	upload(2500)
+	if n, err := svc.SyncBackupOnce(ctx); err != nil || n != 3 {
+		t.Fatalf("sync: copied %d, err %v", n, err)
+	}
+	if cp.calls != 3 {
+		t.Fatalf("copy used %d times, want 3", cp.calls)
+	}
+
+	// 2. 复制出的内容不对：那份不算，改用下载再上传，备份照样是对的
+	cp.corrupt = true
+	f := upload(500)
+	if n, err := svc.SyncBackupOnce(ctx); err != nil || n != 1 {
+		t.Fatalf("corrupt copy: copied %d, err %v", n, err)
+	}
+	ps, _ := store.ListParts(ctx, f.ID)
+	r, err := cp.ReadRange(ctx, storage.Location{ChannelID: *ps[0].BackupChannelID, MessageID: *ps[0].BackupMessageID}, 0, ps[0].Size)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(r)
+	r.Close()
+	if sum := sha256.Sum256(got); !bytes.Equal(sum[:], ps[0].SHA256) {
+		t.Fatal("backup after a corrupt copy is wrong")
+	}
+
+	// 3. 复制不了：改用下载再上传，之后一段时间不再试复制
+	cp.corrupt, cp.fail = false, true
+	cp.calls = 0
+	svc.copyOff.Store(0)
+	upload(1500)
+	if n, err := svc.SyncBackupOnce(ctx); err != nil || n != 2 {
+		t.Fatalf("fallback sync: copied %d, err %v", n, err)
+	}
+	if cp.calls != 1 {
+		t.Fatalf("copy tried %d times after failing, want 1", cp.calls)
 	}
 }
