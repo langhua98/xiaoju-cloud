@@ -4,12 +4,12 @@
 set -euo pipefail
 sdk=$1
 case $sdk in
-  iphoneos) destination="generic/platform=iOS" ;;
-  iphonesimulator) destination="generic/platform=iOS Simulator" ;;
+  iphoneos) destination="generic/platform=iOS" arch=arm64 ;;
+  iphonesimulator) destination="generic/platform=iOS Simulator" arch=$(uname -m) ;; # 模拟器和 Mac 用同一种芯片
 esac
 if ! (cd src && xcodebuild build -project IPScanner.xcodeproj -scheme IPScanner -configuration Release \
   -sdk "$sdk" -destination "$destination" -derivedDataPath build \
-  ARCHS=arm64 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+  ARCHS="$arch" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
   CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER:-1}") > build.log 2>&1; then
   grep -E "error:" build.log | sort -u | head -40 || true
   tail -40 build.log

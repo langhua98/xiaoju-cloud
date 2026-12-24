@@ -50,7 +50,7 @@ jobs:
           if-no-files-found: ignore
 
   simulator:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -63,7 +63,7 @@ jobs:
           import json, sys
           runtimes = json.load(sys.stdin)['devices']
           print([d['udid'] for name in sorted(runtimes) if '.iOS-26' in name for d in runtimes[name] if d['name'].startswith('iPhone')][-1])")
-          xcrun simctl bootstatus "$udid" -b > /dev/null
+          xcrun simctl bootstatus "$udid" -b | tail -1
           xcrun simctl install "$udid" out/Payload/IPScanner.app
           xcrun simctl launch "$udid" com.alain.IPScanner
           sleep 25
@@ -82,6 +82,8 @@ jobs:
 
   publish:
     needs: device
+    # 只改了编译或检查流程、App 没变时，在提交说明里写上 [不发布]
+    if: ${{ !contains(github.event.head_commit.message, '[不发布]') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
