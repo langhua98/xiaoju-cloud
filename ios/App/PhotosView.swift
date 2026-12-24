@@ -29,17 +29,27 @@ struct FeedGallery: View {
     var byMonth = false
 
     var body: some View {
-        MediaGallery(items: feed.items.filter(\.isMedia), title: title,
-                     emptyText: feed.loaded ? emptyText : (feed.error.isEmpty ? "正在加载…" : ""),
-                     reload: feed.load, more: feed.next == nil ? nil : feed.loadMore,
-                     newer: feed.start > 0 ? feed.loadNewer : nil, jump: feed.jump,
-                     timeline: feed.timeline, total: feed.total, pageKey: feed.pageKey, embedded: embedded, byMonth: byMonth)
+        gallery
             .overlay(alignment: .top) {
                 if !feed.error.isEmpty {
                     Text(feed.error).font(.footnote).padding(8).background(.thinMaterial, in: Capsule()).padding(.top, 4)
                 }
             }
             .task { if !feed.loaded { await feed.load() } }
+    }
+
+    // 分开写明类型：全塞进一个表达式里编译器推不出来
+    private var gallery: MediaGallery {
+        let media: [CloudItem] = feed.items.filter { $0.isMedia }
+        let empty: String = feed.loaded ? emptyText : (feed.error.isEmpty ? "正在加载…" : "")
+        let feed = self.feed
+        let more: (() async -> Void)? = feed.next == nil ? nil : { await feed.loadMore() }
+        let newer: (() async -> Void)? = feed.start == 0 ? nil : { await feed.loadNewer() }
+        return MediaGallery(items: media, title: title, emptyText: empty,
+                            reload: { await feed.load() }, more: more, newer: newer,
+                            jump: { await feed.jump(to: $0) },
+                            timeline: feed.timeline, total: feed.total, pageKey: feed.pageKey,
+                            embedded: embedded, byMonth: byMonth)
     }
 }
 
