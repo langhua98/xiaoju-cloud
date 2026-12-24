@@ -504,6 +504,14 @@ final class AutoBackup: NSObject, ObservableObject, URLSessionDataDelegate {
             fail("照片", "没有照片权限")
             return
         }
+        // 上锁上传中断时留下的导出文件：两天没接着传的删掉（多半已经从别的路传上去了）
+        let fm = FileManager.default
+        for name in (try? fm.contentsOfDirectory(atPath: spool.path)) ?? [] where name.hasPrefix("sealed-") {
+            let path = spool.appendingPathComponent(name).path
+            if let at = (try? fm.attributesOfItem(atPath: path))?[.modificationDate] as? Date, Date().timeIntervalSince(at) > 2 * 86400 {
+                try? fm.removeItem(atPath: path)
+            }
+        }
         // 先把所有要备份的相册都和云盘核对完，再开始传：「已备份」一开始就是准的，传的时候也不会把云盘里有的再传一遍
         await reconcileAll()
         if Task.isCancelled { return }
@@ -889,6 +897,34 @@ final class AutoBackup: NSObject, ObservableObject, URLSessionDataDelegate {
                 markDone(key)
                 count { $0.skipped += 1 }
                 return
+            }
+        }
+        // 先上锁再走机房中转（打开 App、夜里充电时）：不挤家里的上行带宽。中转不收就走下面的老路
+        if SealedUpload.ready, let session = Keychain.read("session") {
+            let file = spool.appendingPathComponent("sealed-" + Self.sha(key))
+            do {
+                if !FileManager.default.fileExists(atPath: file.path) {
+                    let part = file.appendingPathExtension("part")
+                    try? FileManager.default.removeItem(at: part)
+                    try await export(part)
+                    try FileManager.default.moveItem(at: part, to: file)
+                }
+                track(key, name: name, sent: 0, total: size)
+                defer { untrack(key) }
+                let outcome = try await SealedUpload.send(file: file, name: name, server: server, headers: extra,
+                                                          session: session) { [self] sent in updateProgress(key, sent: sent) }
+                try? FileManager.default.removeItem(at: file)
+                markDone(key)
+                saveDone(force: false)
+                if outcome == .uploaded { count { $0.uploaded += 1 } } else { count { $0.skipped += 1 } }
+                return
+            } catch is SealedUpload.Unavailable {
+                try? FileManager.default.removeItem(at: file)
+            } catch is CancellationError {
+                return // 导出的文件留着，下次接着用
+            } catch {
+                try? FileManager.default.removeItem(at: file)
+                throw error
             }
         }
         // 大文件（视频）：分段断点续传，断了下次从断的地方接着传。导出的文件留着，下次不用再导出

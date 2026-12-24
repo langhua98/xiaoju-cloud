@@ -16,6 +16,7 @@ final class SpeedTest: ObservableObject {
         var ping: Double // 毫秒
         var at: Date
         var network: String // 「Wi‑Fi」「蜂窝」「有线」「网络」
+        var encrypt: Double? // 手机加密多快（字节 / 秒，上锁上传用，见 SealedUpload.swift）
     }
 
     enum Phase: String { case ping = "测延迟", down = "测下载", up = "测上传" }
@@ -110,7 +111,9 @@ final class SpeedTest: ObservableObject {
             (up, took) = try await upTest(session, base, upBytes, ping: ping)
             if !small && took < 1.5 { (up, took) = try await upTest(session, base, 20 << 20, ping: ping) }
 
-            let result = Result(down: down, up: up, ping: ping, at: Date(), network: network ?? "网络")
+            // 加密速度：在内存里加密 64MB，不走网络
+            let encrypt = await Task.detached(priority: .utility) { SealedUpload.benchmark() }.value
+            let result = Result(down: down, up: up, ping: ping, at: Date(), network: network ?? "网络", encrypt: encrypt)
             last = result
             Self.save(result)
         } catch {
@@ -186,6 +189,13 @@ struct SpeedBadge: View {
                         Text("\(Int(ping.rounded())) ms").font(.caption.weight(.semibold)).monospacedDigit()
                     } else {
                         Text("—").font(.caption).foregroundStyle(Palette.sub)
+                    }
+                }
+                if let encrypt = test.last?.encrypt {
+                    HStack(spacing: 4) {
+                        Image(systemName: "lock.fill").font(.system(size: 10, weight: .bold)).foregroundStyle(Palette.sub)
+                            .frame(width: 14)
+                        Text("加密 \(Int((encrypt / 1_048_576).rounded())) MB/s").font(.caption.weight(.semibold)).monospacedDigit()
                     }
                 }
             }
