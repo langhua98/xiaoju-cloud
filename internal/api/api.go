@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -58,6 +59,7 @@ type Server struct {
 	started time.Time
 
 	videoRelay *relayState // 视频中转（见 relay_upstream.go）；nil = 没配置
+	sealedSums sync.Map    // 手机加密上传开始时报的大小和摘要（见 sealed.go），键是文件 ID
 }
 
 type Options struct {
@@ -176,6 +178,7 @@ func (s *Server) Handler() http.Handler {
 	s.agentAdminRoutes(files)
 	s.agentRoutes(api)
 	s.gdriveRoutes(files, mux)
+	s.sealedRoutes(files)
 
 	ops("GET /api/backup/status", s.backupStatus)
 	ops("POST /api/backup/db", s.startDBBackup)

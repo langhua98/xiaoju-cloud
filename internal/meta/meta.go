@@ -393,6 +393,13 @@ func (s *Store) Get(ctx context.Context, userID, id uuid.UUID) (*File, error) {
 		WHERE id = $1 AND user_id = $2 AND status = 'active'`, id, userID))
 }
 
+// GetUploading 返回用户一个还没传完（status = 'uploading'）的文件记录。
+func (s *Store) GetUploading(ctx context.Context, userID, id uuid.UUID) (*File, error) {
+	return scanFile(s.db.QueryRow(ctx, `
+		SELECT `+fileColumns+` FROM files
+		WHERE id = $1 AND user_id = $2 AND status = 'uploading'`, id, userID))
+}
+
 // ListChildren 列出目录下未删除的条目：目录在前、按名字排；文件按拍摄时间（没有时用上传时间）排，新的在前。
 func (s *Store) ListChildren(ctx context.Context, userID uuid.UUID, parentID *uuid.UUID) ([]*File, error) {
 	if err := s.checkParent(ctx, userID, parentID); err != nil {

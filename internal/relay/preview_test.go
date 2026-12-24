@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,7 +74,7 @@ func TestRelayPreview(t *testing.T) {
 		resp.Body.Close()
 		return resp, b
 	}
-	if _, b := get("/healthz"); string(b) != "ok previews" {
+	if _, b := get("/healthz"); !strings.HasPrefix(string(b), "ok previews") {
 		t.Fatalf("healthz %q", b)
 	}
 	exp := itoa(time.Now().Add(time.Hour).Unix())

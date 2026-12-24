@@ -41,6 +41,8 @@ func serveRelay(ctx context.Context, cfg *config.Config, log *slog.Logger) error
 		Upstream: cfg.RelayUpstream, AdminToken: cfg.AdminToken, MasterKey: cfg.MasterKey,
 		Driver: driver, Backup: backup, Log: log.With("component", "relay"),
 		Thumbs: thumb.New(cfg.TempDir), // 照片大图（/rp/）在机房里缩小，不从家里的上传带宽送
+		// 手机加密好的分块（/ru/）在这里写进 Telegram，不经过家里电脑
+		TempDir: cfg.TempDir,
 	})
 	// 直播也走中转（见 internal/api/live_relay.go）：画面不经过家里电脑
 	mux := http.NewServeMux()
