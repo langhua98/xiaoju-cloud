@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -186,5 +187,115 @@ func TestSearchTags(t *testing.T) {
 	pool.QueryRow(ctx, `SELECT count(*) FROM files WHERE user_id = $1 AND type = 'file' AND tags_version = 0`, userID).Scan(&left)
 	if left != 0 {
 		t.Fatalf("%d files left untagged after backfill", left)
+	}
+
+	// 坐标存下来了，也补回来了；地图、按标签看、时间轴都能用
+	res = call("GET", "/api/map?cell=1", nil)
+	if n := len(res["clusters"].([]any)); n != 2 || res["located"].(float64) != 2 || res["unlocated"].(float64) != 0 || res["places"].(float64) != 2 {
+		t.Fatalf("map = %v", res)
+	}
+	if res = call("GET", "/api/map?cell=1&year=2025", nil); len(res["clusters"].([]any)) != 1 {
+		t.Fatalf("map 2025 = %v", res)
+	}
+	if y, _ := json.Marshal(res["years"]); string(y) != "[2025,2024]" {
+		t.Fatalf("years = %s", y)
+	}
+	c := res["clusters"].([]any)[0].(map[string]any)
+	if c["name"] != "京都" || c["count"].(float64) != 1 || c["cover"] == "" {
+		t.Fatalf("cluster = %v", c)
+	}
+	if out := call("GET", "/api/map?cell=1&south=39&north=41&west=115&east=118", nil)["clusters"].([]any); len(out) != 1 {
+		t.Fatalf("map around Beijing = %v", out)
+	}
+	library := func(q url.Values) string {
+		t.Helper()
+		res := call("GET", "/api/library?"+q.Encode(), nil)
+		var out []string
+		for _, it := range res["items"].([]any) {
+			out = append(out, it.(map[string]any)["name"].(string))
+		}
+		if int(res["total"].(float64)) != len(out) {
+			t.Fatalf("library %v: total %v, got %d", q, res["total"], len(out))
+		}
+		return strings.Join(out, ",")
+	}
+	cell, _ := json.Marshal(res["cell"])
+	for _, c := range []struct {
+		q    url.Values
+		want string
+	}{
+		{url.Values{"cell": {string(cell)}, "cells": {c["cells"].(string)}}, "mmexport1700000000000.jpg"},
+		{url.Values{"cell": {string(cell)}, "cells": {c["cells"].(string)}, "year": {"2024"}}, ""},
+		{url.Values{"tag": {"京都"}}, "mmexport1700000000000.jpg"},
+		{url.Values{"tag": {"PDF"}}, "发票.pdf"},
+		{url.Values{"tag": {"京"}}, ""}, // 一字不差才算
+		{url.Values{}, "mmexport1700000000000.jpg,IMG_0002.MOV"},
+		{url.Values{"nogeo": {"1"}}, ""},
+	} {
+		if got := library(c.q); got != c.want {
+			t.Errorf("library %v = %q, want %q", c.q, got, c.want)
+		}
+	}
+	counts := map[string]float64{}
+	for _, it := range call("GET", "/api/tags", nil)["items"].([]any) {
+		m := it.(map[string]any)
+		counts[m["name"].(string)] = m["count"].(float64)
+	}
+	if counts["京都"] != 1 || counts["北京"] != 1 || counts["PDF"] != 1 || counts["自拍"] != 1 || counts["日本"] != 0 {
+		t.Fatalf("tag counts = %v", counts)
+	}
+
+	// 放进「旅行」文件夹：时间轴、信息卡；改成私密后哪里都不再出现
+	folder := call("POST", "/api/folders", []byte(`{"name":"旅行"}`))["id"].(string)
+	if _, err := pool.Exec(ctx, `UPDATE files SET parent_id = $1 WHERE id = ANY($2)`, folder, ids); err != nil {
+		t.Fatal(err)
+	}
+	res = call("GET", "/api/folders/"+folder+"/timeline", nil)
+	var got []string
+	for _, m := range res["months"].([]any) {
+		m := m.(map[string]any)
+		got = append(got, fmt.Sprint(m["year"], "-", m["month"], "@", m["offset"], "x", m["count"]))
+	}
+	kids := call("GET", "/api/folders/"+folder+"/children?sort=name", nil)["items"].([]any)
+	if kids[0].(map[string]any)["name"] != "IMG_0002.MOV" {
+		t.Fatalf("sorted by name = %v", kids)
+	}
+	if p := call("GET", "/api/folders/"+folder+"/children?limit=10&offset=1", nil)["items"].([]any)[0].(map[string]any)["place"]; p != "京都" {
+		t.Fatalf("place = %v", p)
+	}
+	for f, want := range map[string]int{folder: 1, uuid.NewString(): 0} {
+		if got := call("GET", "/api/search?folder="+f+"&q="+url.QueryEscape("京都"), nil)["items"].([]any); len(got) != want {
+			t.Fatalf("search in %s = %v", f, got)
+		}
+	}
+	// PDF 是刚上传的，按时间排在最前面，所以照片从第 1 个开始
+	if want := "2025-10@1x1 2024-2@2x1"; strings.Join(got, " ") != want || res["photos"].(float64) != 1 || res["videos"].(float64) != 1 {
+		t.Fatalf("timeline = %v, want %s", got, want)
+	}
+	if info := call("GET", "/api/files/"+jpgID.String()+"/info", nil); info["folder"] != "旅行" || len(info["tags"].([]any)) != 7 {
+		t.Fatalf("info = %v", info)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE files SET private = true WHERE id = $1`, folder); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(call("GET", "/api/map?cell=1", nil)["clusters"].([]any)); n != 0 || library(url.Values{}) != "" || len(call("GET", "/api/tags", nil)["items"].([]any)) != 0 {
+		t.Fatal("private files leaked into the map, library or tags")
+	}
+}
+
+// 聚合：挨得近的归成一叠（压在格子线两边的也是），离得远的分开；每张照片正好在一叠里。
+func TestClusterPoints(t *testing.T) {
+	pts := []meta.GeoPoint{
+		{ID: uuid.New(), Lat: 35.01, Lon: 135.999, Place: "京都"},
+		{ID: uuid.New(), Lat: 35.01, Lon: 136.001, Place: "京都"},
+		{ID: uuid.New(), Lat: 34.99, Lon: 136.001, Place: "大津"},
+		{ID: uuid.New(), Lat: 39.90, Lon: 116.40, Place: "北京"},
+	}
+	out := clusterPoints(pts, 1)
+	if len(out) != 2 || out[0].Count != 3 || out[0].Name != "京都" || out[0].Places != 2 || out[0].cover != pts[0].ID || out[1].Name != "北京" {
+		t.Fatalf("clusters = %+v", out)
+	}
+	if out := clusterPoints(pts, 1.0/1024); len(out) != 4 {
+		t.Fatalf("zoomed in: %d clusters, want 4", len(out))
 	}
 }

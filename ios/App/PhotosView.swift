@@ -5,70 +5,82 @@ import SwiftUI
 import UIKit
 
 // 「照片」页：云盘「相册」里的照片、视频按拍摄日期排（新的在上），学 iCloud 照片、Google 相册。
-// 右上角的进度环是备份状态，点开是备份中心。双指捏合换每行张数，点「选择」多选后可以下载到手机、删除。
+// 右上角写着备份状态，点开是备份中心。底部「年 / 月 / 全部」换看法；滚动时右边出现时间轴，按住拖到某年某月松手就跳过去。
+// 双指捏合换每行张数，点「选择」多选后可以下载到手机、删除。
 // 选得快：在照片上横着一划直接进多选，划过的都选上，手指再上下移动接着选一整片，贴着屏幕上下边自动滚动；
 // 从已选的开始划是一起取消。日期右边「选择」选一整天。删除后底部可以撤销。
 struct PhotosView: View {
-    @ObservedObject private var cloud = Cloud.shared
-    @State private var items: [CloudItem] = []
-    @State private var loading = false
-    @State private var error = ""
-    @State private var album: String?
-    @State private var next: Int? // 下一批从第几个开始；nil = 取完了
+    @StateObject private var feed = GalleryFeed(folder: { try await Cloud.shared.rootFolder(named: "相册")?.id })
 
     var body: some View {
         NavigationStack {
-            MediaGallery(items: items, title: "照片", emptyText: loading ? "正在加载…" : "云盘「相册」里还没有照片。打开「自动备份」后，手机上的照片会自己传上来。",
-                         reload: load, more: next == nil ? nil : loadMore)
-                .overlay(alignment: .top) {
-                    if !error.isEmpty {
-                        Text(error).font(.footnote).padding(8).background(.thinMaterial, in: Capsule()).padding(.top, 4)
-                    }
-                }
-                .task { if items.isEmpty { await load() } }
-        }
-    }
-
-    private func load() async {
-        loading = true
-        defer { loading = false }
-        do {
-            guard let album = try await cloud.rootFolder(named: "相册") else {
-                items = []
-                next = nil
-                return
-            }
-            // 先取最新的一批显示，滑到底部再取下一批（见 loadMore）
-            let page = try await cloud.childrenPage(of: album.id, offset: 0)
-            self.album = album.id
-            items = page.items.filter(\.isMedia)
-            next = page.next
-            error = ""
-        } catch {
-            if !error.isCancellation { self.error = error.localizedDescription }
-        }
-    }
-
-    private func loadMore() async {
-        guard let album, let at = next else { return }
-        do {
-            let page = try await cloud.childrenPage(of: album, offset: at)
-            guard next == at else { return } // 这期间刷新过了
-            items = Cloud.merge(items, page.items.filter(\.isMedia))
-            next = page.next
-        } catch {
-            if !error.isCancellation { self.error = error.localizedDescription }
+            FeedGallery(feed: feed, title: "照片",
+                        emptyText: "云盘「相册」里还没有照片。打开「自动备份」后，手机上的照片会自己传上来。")
         }
     }
 }
 
+// 接上 GalleryFeed 的照片网格：照片页、相簿、按标签看、地图上点开一叠都用它
+struct FeedGallery: View {
+    @ObservedObject var feed: GalleryFeed
+    let title: String
+    let emptyText: String
+    var embedded = false
+    var byMonth = false
+
+    var body: some View {
+        gallery
+            .overlay(alignment: .top) {
+                if !feed.error.isEmpty {
+                    Text(feed.error).font(.footnote).padding(8).background(.thinMaterial, in: Capsule()).padding(.top, 4)
+                }
+            }
+            .task { if !feed.loaded { await feed.load() } }
+    }
+
+    // 分开写明类型：全塞进一个表达式里编译器推不出来
+    private var gallery: MediaGallery {
+        let media: [CloudItem] = feed.items.filter { $0.isMedia }
+        let empty: String = feed.loaded ? emptyText : (feed.error.isEmpty ? "正在加载…" : "")
+        let feed = self.feed
+        let more: (() async -> Void)? = feed.next == nil ? nil : { await feed.loadMore() }
+        let newer: (() async -> Void)? = feed.start == 0 ? nil : { await feed.loadNewer() }
+        return MediaGallery(items: media, title: title, emptyText: empty,
+                            reload: { await feed.load() }, more: more, newer: newer,
+                            jump: { await feed.jump(to: $0) },
+                            timeline: feed.timeline, total: feed.total, pageKey: feed.pageKey,
+                            embedded: embedded, byMonth: byMonth)
+    }
+}
+
 // 照片网格：按天分组、捏合换列数、多选。照片页、相簿里共用。
+// embedded：嵌在地图下半截里，不改页面标题、不放备份状态；byMonth：按月分组（地图上点开一个地方，看哪几次去的）。
 struct MediaGallery: View {
     let items: [CloudItem]
     let title: String
     let emptyText: String
     let reload: () async -> Void
     var more: (() async -> Void)? = nil // 还有下一批时：滑到底部取下一批
+    var newer: (() async -> Void)? = nil // 跳到过去某个月以后：往新的方向再取一批
+    var jump: ((Timeline.Month) async -> Void)? = nil
+    var timeline: Timeline? = nil
+    var total: Int? = nil
+    var pageKey = "" // 每取到一批就变，底部的「取下一批」跟着再跑一次
+    var embedded = false
+    var byMonth = false
+
+    enum Mode: String, CaseIterable, Identifiable {
+        case year = "年", month = "月", all = "全部"
+        var id: String { rawValue }
+    }
+
+    @State private var mode = Mode.all
+    @State private var focusYear: Int? // 从「年」点进「月」时先滚到这一年
+    @State private var toTop = 0 // 加一：滚回最上面（跳到某个月以后）
+    @State private var keepAt: Date? // 往上接了一批新的以后，滚回原来那天
+    @State private var scrolling = false
+    @State private var scrubbing = false
+    @State private var showScrubber = false
 
     @State private var columns = UserDefaults.standard.object(forKey: "gallery.columns") as? Int ?? 4
     @State private var selecting = false
@@ -96,78 +108,47 @@ struct MediaGallery: View {
     private var visible: [CloudItem] { items.filter { !removed.contains($0.id) } }
 
     private var days: [(day: Date, items: [CloudItem])] {
-        let groups = Dictionary(grouping: visible) { Calendar.current.startOfDay(for: $0.date) }
+        let cal = Calendar.current
+        let groups = Dictionary(grouping: visible) { item in
+            byMonth ? (cal.dateInterval(of: .month, for: item.date)?.start ?? item.date) : cal.startOfDay(for: item.date)
+        }
         return groups.keys.sorted(by: >).map { day in
             (day, groups[day]!.sorted { $0.date > $1.date })
         }
     }
 
+    // 有时间轴、不止一个月时才有「年 / 月 / 全部」和右边的拖动条
+    private var hasTimeline: Bool { !embedded && jump != nil && (timeline?.months.count ?? 0) > 1 }
+
+    private var subtitle: String {
+        if selecting || embedded { return "" }
+        if let timeline { return timeline.summary }
+        return total.map { "\($0.formatted()) 项" } ?? ""
+    }
+
     var body: some View {
-        ScrollView {
-            if visible.isEmpty {
-                Text(emptyText).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(40)
-            }
-            LazyVStack(alignment: .leading, spacing: 10, pinnedViews: [.sectionHeaders]) {
-                ForEach(days, id: \.day) { group in
-                    Section {
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: columns), spacing: 2) {
-                            ForEach(group.items) { item in
-                                cell(item)
-                                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { frames.rects[item.id] = $0 }
-                                    .onDisappear { frames.rects[item.id] = nil } // 只记屏幕上的，滚走的位置可能已经变了
-                            }
-                        }
-                    } header: {
-                        HStack {
-                            Text(dayTitle(group.day)).font(.subheadline.bold())
-                            Spacer()
-                            if selecting {
-                                let all = group.items.allSatisfy { selected.contains($0.id) }
-                                Button(all ? "取消选择" : "选择") {
-                                    let ids = group.items.map(\.id)
-                                    if all { selected.subtract(ids) } else { selected.formUnion(ids) }
-                                }
-                                .font(.subheadline)
-                            }
-                        }
-                        .padding(.horizontal, 12).padding(.vertical, 6)
-                        .background(.bar)
-                    }
-                }
-            }
-            .coordinateSpace(.named(Self.space))
-            .gesture(SwipeSelect(space: Self.space, onChange: swipeMoved, onEnd: { swipe = nil }))
-            // 滑到底部：取下一批（加进来以后还在屏幕上就接着取）
-            if let more {
-                ProgressView().frame(maxWidth: .infinity).padding(20)
-                    .task(id: items.count) { await more() }
-            }
-            Color.clear.frame(height: selecting ? 80 : 0)
-        }
-        // 下拉刷新的任务会在界面刷新时被系统取消，正在进行的请求跟着报「cancelled」；放到单独的任务里跑完
-        .refreshable {
-            removed = []
-            await Task { await reload() }.value
-        }
-        .simultaneousGesture(
-            MagnifyGesture()
-                .onEnded { value in zoom(value.magnification) }
-        )
-        .navigationTitle(selecting ? (selected.isEmpty ? "选择项目" : "已选 \(selected.count) 项") : title)
+        content
+            .modifier(GalleryTitle(title: selecting ? (selected.isEmpty ? "选择项目" : "已选 \(selected.count) 项") : title,
+                                   subtitle: subtitle, hidden: embedded))
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                if selecting {
+            if selecting && !embedded {
+                ToolbarItem(placement: .topBarLeading) {
                     Button(selected.count == visible.count ? "全不选" : "全选") {
                         selected = selected.count == visible.count ? [] : Set(visible.map(\.id))
                     }
                 }
             }
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                Button(selecting ? "完成" : "选择") {
-                    selecting.toggle()
-                    selected = []
+            if !selecting && !embedded {
+                ToolbarItem(placement: .topBarTrailing) { BackupPill() }
+                ToolbarSpacer(.fixed, placement: .topBarTrailing)
+            }
+            if mode == .all && !visible.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(selecting ? "完成" : "选择") {
+                        selecting.toggle()
+                        selected = []
+                    }
                 }
-                if !selecting { BackupRing() }
             }
         }
         .safeAreaInset(edge: .bottom) {
@@ -187,6 +168,8 @@ struct MediaGallery: View {
                     try? await Task.sleep(for: .seconds(8))
                     if !Task.isCancelled { undo = [] }
                 }
+            } else if hasTimeline {
+                modePicker
             }
         }
         .fullScreenCover(item: $viewing) { item in
@@ -198,6 +181,153 @@ struct MediaGallery: View {
         } message: {
             Text("删除后马上可以撤销；30 天内也可以在「我的 → 回收站」里恢复。")
         }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if mode != .all, let timeline, hasTimeline {
+            PeriodGrid(timeline: timeline, years: mode == .year, focusYear: focusYear) { month in
+                if mode == .year {
+                    focusYear = month.year
+                    withAnimation { mode = .month }
+                } else {
+                    withAnimation { mode = .all }
+                    go(to: month)
+                }
+            }
+        } else {
+            ScrollViewReader { proxy in
+                grid
+                    .onChange(of: toTop) { _, _ in proxy.scrollTo(Self.topID, anchor: .top) }
+                    .onChange(of: keepAt) { _, day in
+                        guard let day else { return }
+                        proxy.scrollTo(day, anchor: .top)
+                        keepAt = nil
+                    }
+            }
+            .overlay(alignment: .trailing) {
+                if hasTimeline, !selecting, showScrubber || scrubbing, let timeline {
+                    TimeScrubber(months: timeline.months, dragging: $scrubbing) { go(to: $0) }
+                        .transition(.opacity)
+                }
+            }
+            // 滚动时出现，停下 2 秒后收起来，不挡最右边那列照片
+            .task(id: scrolling || scrubbing) {
+                if scrolling || scrubbing {
+                    withAnimation { showScrubber = true }
+                } else {
+                    try? await Task.sleep(for: .seconds(2))
+                    if !Task.isCancelled { withAnimation { showScrubber = false } }
+                }
+            }
+        }
+    }
+
+    // 从这个月的第一张开始重新取，再滚到最上面
+    private func go(to month: Timeline.Month) {
+        guard let jump else { return }
+        Task {
+            await jump(month)
+            toTop += 1
+        }
+    }
+
+    private var modePicker: some View {
+        HStack(spacing: 0) {
+            ForEach(Mode.allCases) { m in
+                Button {
+                    focusYear = nil
+                    withAnimation { mode = m }
+                } label: {
+                    Text(m.rawValue).font(.subheadline.weight(.semibold))
+                        .foregroundStyle(mode == m ? Color(UIColor.systemBackground) : Color.primary)
+                        .padding(.horizontal, 20).padding(.vertical, 8)
+                        .background { if mode == m { Capsule().fill(Color.primary) } }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(mode == m ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .glassEffect(.regular, in: .capsule)
+        .padding(.bottom, 8)
+    }
+
+    private static let topID = "gallery.top"
+
+    private var grid: some View {
+        ScrollView {
+            Color.clear.frame(height: 0).id(Self.topID)
+            if let newer {
+                HStack(spacing: 10) {
+                    Button("看更新的照片") {
+                        let day = days.first?.day
+                        Task {
+                            await newer()
+                            keepAt = day
+                        }
+                    }
+                    Button("回到最新") {
+                        Task {
+                            await reload()
+                            toTop += 1
+                        }
+                    }
+                }
+                .font(.subheadline).buttonStyle(.bordered).buttonBorderShape(.capsule).padding(.vertical, 8)
+            }
+            if visible.isEmpty {
+                Text(emptyText).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(40)
+            }
+            LazyVStack(alignment: .leading, spacing: 10, pinnedViews: [.sectionHeaders]) {
+                ForEach(days, id: \.day) { group in
+                    Section {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: columns), spacing: 2) {
+                            ForEach(group.items) { item in
+                                cell(item)
+                                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { frames.rects[item.id] = $0 }
+                                    .onDisappear { frames.rects[item.id] = nil } // 只记屏幕上的，滚走的位置可能已经变了
+                            }
+                        }
+                    } header: {
+                        HStack {
+                            Text(dayTitle(group.day)).font(.subheadline.bold())
+                            Text(placeTitle(group.items)).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                            Spacer()
+                            if selecting {
+                                let all = group.items.allSatisfy { selected.contains($0.id) }
+                                Button(all ? "取消选择" : "选择") {
+                                    let ids = group.items.map(\.id)
+                                    if all { selected.subtract(ids) } else { selected.formUnion(ids) }
+                                }
+                                .font(.subheadline)
+                            }
+                        }
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(.bar)
+                    }
+                }
+                // 滑到底部：取下一批（加进来以后还在屏幕上就接着取）。放在懒加载的列表里，滑到才算出现
+                if let more {
+                    ProgressView().frame(maxWidth: .infinity).padding(20)
+                        .task(id: pageKey) { await more() }
+                }
+            }
+            .coordinateSpace(.named(Self.space))
+            .gesture(SwipeSelect(space: Self.space, onChange: swipeMoved, onEnd: { swipe = nil }))
+            Color.clear.frame(height: selecting ? 80 : 0)
+        }
+        // 下拉刷新的任务会在界面刷新时被系统取消，正在进行的请求跟着报「cancelled」；放到单独的任务里跑完
+        .refreshable {
+            removed = []
+            await Task { await reload() }.value
+        }
+        .onScrollPhaseChange { _, phase in scrolling = phase != .idle }
+        .simultaneousGesture(
+            MagnifyGesture()
+                .onEnded { value in zoom(value.magnification) }
+        )
     }
 
     private func cell(_ item: CloudItem) -> some View {
@@ -231,7 +361,11 @@ struct MediaGallery: View {
 
     private var selectionBar: some View {
         VStack(spacing: 4) {
-            if !working.isEmpty { Text(working).font(.caption).foregroundStyle(.secondary) }
+            if !working.isEmpty {
+                Text(working).font(.caption).foregroundStyle(.secondary)
+            } else if embedded {
+                Text("已选 \(selected.count) 项").font(.caption).foregroundStyle(.secondary)
+            }
             HStack {
                 Button { Task { await saveSelected() } } label: { Label("存到手机", systemImage: "square.and.arrow.down") }
                 Spacer()
@@ -254,13 +388,22 @@ struct MediaGallery: View {
 
     private func dayTitle(_ day: Date) -> String {
         let cal = Calendar.current
-        if cal.isDateInToday(day) { return "今天" }
-        if cal.isDateInYesterday(day) { return "昨天" }
+        if !byMonth && cal.isDateInToday(day) { return "今天" }
+        if !byMonth && cal.isDateInYesterday(day) { return "昨天" }
         let zh = Locale(identifier: "zh_CN")
+        if byMonth { return day.formatted(.dateTime.locale(zh).year().month()) }
         if cal.component(.year, from: day) == cal.component(.year, from: Date()) {
             return day.formatted(.dateTime.locale(zh).month().day().weekday(.wide))
         }
         return day.formatted(.dateTime.locale(zh).year().month().day())
+    }
+
+    // 日期旁边写拍摄地：「上海」「京都等 3 地」
+    private func placeTitle(_ items: [CloudItem]) -> String {
+        if byMonth { return "" }
+        let names = Dictionary(grouping: items.compactMap(\.place)) { $0 }
+        guard let top = names.max(by: { ($0.value.count, $1.key) < ($1.value.count, $0.key) })?.key else { return "" }
+        return names.count > 1 ? "\(top)等 \(names.count) 地" : top
     }
 
     // 几张一起删（每次最多 4 个请求），几百张也很快
@@ -487,7 +630,64 @@ struct SwipeSelect: UIGestureRecognizerRepresentable {
 
 // 缩略图格子 Thumb 在 RateGate.swift（限流时排队、等一会儿再下）
 
-// 右上角的备份进度环：备份中转圈，完成变绿，有没传上去的变红；点开是备份中心
+// 右上角的备份状态：「备份中 · 还剩 128」「已备份」「3 个没传上」，点开是备份中心
+struct BackupPill: View {
+    @ObservedObject private var auto = AutoBackup.shared
+    @ObservedObject private var left = BackupLeft.shared
+    @State private var showing = false
+
+    var body: some View {
+        Button { showing = true } label: {
+            HStack(spacing: 5) {
+                if auto.running { ProgressView().controlSize(.mini).tint(.brand) } else { Image(systemName: look.symbol).font(.caption.bold()) }
+                Text(look.text).font(.subheadline.weight(.semibold)).monospacedDigit().lineLimit(1)
+            }
+            .foregroundStyle(look.color)
+        }
+        .accessibilityLabel("备份状态：\(look.text)")
+        .fullScreenCover(isPresented: $showing) { BackupView() }
+        // 备份时每 10 秒重算一次还剩几张
+        .task(id: auto.running) {
+            await left.refresh()
+            while auto.running && !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(10))
+                await left.refresh()
+            }
+        }
+    }
+
+    private var look: (text: String, symbol: String, color: Color) {
+        let n = left.count ?? 0
+        if auto.running { return (n > 0 ? "备份中 · 还剩 \(n.formatted())" : "备份中", "arrow.up", .brand) }
+        if !auto.failures.isEmpty { return ("\(auto.failures.count) 个没传上", "exclamationmark", .red) }
+        if auto.isPaused { return ("已暂停", "pause.fill", .secondary) }
+        if !auto.enabled { return ("备份已关", "pause.fill", .secondary) }
+        if n > 0 { return ("还剩 \(n.formatted())", "clock", .secondary) }
+        return left.count == nil ? ("备份", "arrow.up", .secondary) : ("已备份", "checkmark", .green)
+    }
+}
+
+// 手机上还有几张没备份。每个页面右上角都要显示，共用一份，最多 5 秒算一次；没给照片权限时是 nil
+@MainActor
+final class BackupLeft: ObservableObject {
+    static let shared = BackupLeft()
+    @Published private(set) var count: Int?
+    private var at = Date.distantPast
+
+    func refresh() async {
+        guard PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized else {
+            count = nil
+            return
+        }
+        guard Date().timeIntervalSince(at) > 5 else { return }
+        at = Date()
+        count = await Task.detached(priority: .utility) {
+            AutoBackup.shared.tally(target: "all", assets: AutoBackup.allPhotos()).remaining
+        }.value
+    }
+}
+
+// 小圆环样子的备份状态（「我的」页那一行、登录页右上角）：备份中转圈，完成变绿，有没传上去的变红；点开是备份中心
 struct BackupRing: View {
     @ObservedObject private var auto = AutoBackup.shared
     @State private var showing = false
@@ -524,7 +724,8 @@ struct BackupRing: View {
     }
 }
 
-// 看大图、放视频：左右滑换下一张，下滑或点「完成」关闭；底部可以分享链接、存到手机、删除。
+// 看大图、放视频：左右滑换下一张，下滑或点「完成」关闭；顶上是拍摄时间和地点，上滑（或点 ⓘ）出信息卡；
+// 底部可以分享链接、存到手机、删除。
 struct MediaViewer: View {
     let items: [CloudItem]
     let start: CloudItem
@@ -535,8 +736,17 @@ struct MediaViewer: View {
     @State private var sharing: CloudItem?
     @State private var note = ""
     @State private var confirmDelete = false
+    @State private var showInfo = false
+    @State private var infos: [String: FileInfo] = [:] // 看过的，来回滑不用再问
 
     private var item: CloudItem? { items.first { $0.id == current } }
+
+    // 「京都府 京都」：国家不写
+    private var place: String {
+        guard let item else { return "" }
+        let names = infos[item.id]?.tags.filter { $0.kind == "place" }.map(\.name) ?? []
+        return names.isEmpty ? item.place ?? "" : names.suffix(2).joined(separator: " ")
+    }
 
     var body: some View {
         NavigationStack {
@@ -548,33 +758,57 @@ struct MediaViewer: View {
             .tabViewStyle(.page(indexDisplayMode: .never))
             .background(Color.black)
             .ignoresSafeArea(edges: .bottom)
-            .gesture(DragGesture().onEnded { v in if v.translation.height > 120 { dismiss() } })
+            .gesture(DragGesture().onEnded { v in
+                guard abs(v.translation.height) > abs(v.translation.width) else { return }
+                if v.translation.height > 120 { dismiss() }
+                if v.translation.height < -80 { showInfo = true }
+            })
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .principal) {
                     if let item {
                         VStack(spacing: 0) {
                             Text(item.date.formatted(date: .abbreviated, time: .shortened)).font(.subheadline.bold())
-                            Text(note.isEmpty ? "\(item.name) · \(sizeText(item.size))" : note).font(.caption2).foregroundStyle(.secondary)
+                            let line = note.isEmpty ? place : note
+                            if !line.isEmpty { Text(line).font(.caption2).foregroundStyle(.secondary) }
                         }
                     }
                 }
-                ToolbarItem(placement: .topBarTrailing) { Button("完成") { dismiss() } }
+                ToolbarItem(placement: .topBarLeading) { Button("完成") { dismiss() } }
                 ToolbarItemGroup(placement: .bottomBar) {
-                    Button { sharing = item } label: { Image(systemName: "link") }
+                    Button { sharing = item } label: { Image(systemName: "link") }.accessibilityLabel("分享链接")
                     Spacer()
-                    Button { Task { await save() } } label: { Image(systemName: "square.and.arrow.down") }
+                    Button { Task { await save() } } label: { Image(systemName: "square.and.arrow.down") }.accessibilityLabel("存到手机")
                     Spacer()
-                    Button(role: .destructive) { confirmDelete = true } label: { Image(systemName: "trash") }
+                    Button { showInfo = true } label: { Image(systemName: "info.circle") }.accessibilityLabel("信息")
+                    Spacer()
+                    Button(role: .destructive) { confirmDelete = true } label: { Image(systemName: "trash") }.accessibilityLabel("删除")
                 }
             }
             .toolbarBackground(.visible, for: .navigationBar, .bottomBar)
             .sheet(item: $sharing) { ShareLinkSheet(item: $0) }
+            .sheet(isPresented: $showInfo) {
+                if let item {
+                    InfoSheet(item: item, info: infos[item.id]) { tag in
+                        showInfo = false
+                        dismiss()
+                        AppNav.shared.open(.tag(tag))
+                    }
+                    .presentationDetents([.medium, .large])
+                }
+            }
             .confirmationDialog("移进回收站？", isPresented: $confirmDelete) {
                 Button("移进回收站", role: .destructive) { Task { await remove() } }
             }
         }
         .onAppear { current = start.id }
+        // 停在一张上才去问它的标签，快速滑过的不问
+        .task(id: current) {
+            guard !current.isEmpty, infos[current] == nil, let item else { return }
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled, let info = try? await Cloud.shared.info(of: item) else { return }
+            infos[item.id] = info
+        }
     }
 
     private func save() async {

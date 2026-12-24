@@ -141,6 +141,12 @@ func (s *Server) Handler() http.Handler {
 	files("POST /api/files", s.tracked(s.upload))
 	files("POST /api/files/known", s.knownContent)
 	files("GET /api/search", s.search)
+	// 照片时间轴、按标签 / 地点看、地图（gallery.go）
+	files("GET /api/folders/{id}/timeline", s.timeline)
+	files("GET /api/tags", s.listTags)
+	files("GET /api/library", s.library)
+	files("GET /api/map", s.photoMap)
+	files("GET /api/files/{id}/info", s.fileInfo)
 	files("GET /api/duplicates", s.listDuplicates)
 	files("POST /api/shares", s.createShare)
 	files("GET /api/shares", s.listShares)
@@ -301,6 +307,7 @@ func (s *Server) listChildren(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	sortChildren(items, r.URL.Query().Get("sort"))
 	// 分批取（?limit=&offset=）：相册上万张照片时 App 先拿最新的一批显示，边显示边取下一批；
 	// 不带 limit 时照旧一次全给（老版本 App、网页）。还有下一批时回 next（下一批的 offset）。
 	resp := map[string]any{}
@@ -322,6 +329,12 @@ func (s *Server) listChildren(w http.ResponseWriter, r *http.Request) {
 	if err := s.withCounts(r.Context(), out); err != nil {
 		s.fail(w, err)
 		return
+	}
+	if resp["total"] != nil {
+		if err := s.withPlaces(r.Context(), out); err != nil {
+			s.fail(w, err)
+			return
+		}
 	}
 	resp["items"] = out
 	writeJSONGzip(w, r, http.StatusOK, resp)

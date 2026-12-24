@@ -19,6 +19,7 @@ type searchItem struct {
 // GET /api/search?q=名字里的字&private=1&cursor=&limit=
 // 网页、App 的全盘搜索：在整个网盘（不含回收站）里找文件和文件夹，不分大小写。搜索词按空格分开，
 // 每个词都要出现在名字、自动标签（“京都”“截图”“iPhone 15 Pro”）或拍摄年月（“2025年10月”）里。
+// 带 folder=文件夹 id 时只在那个文件夹里（任意层）找，路径也从它算起。
 // 私密文件夹连同里面的默认不搜，网页解锁私密相册以后带 private=1 才搜。
 func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
@@ -31,6 +32,14 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tq := meta.TreeQuery{Name: q, AllowPrivate: r.URL.Query().Get("private") == "1", TimeZone: s.loc.String()}
+	if v := r.URL.Query().Get("folder"); v != "" {
+		id, err := uuid.Parse(v)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid folder id")
+			return
+		}
+		tq.Root = &id
+	}
 	tq.Limit, tq.Offset = page(r)
 	found, err := s.svc.Store().SearchTree(r.Context(), s.userID, tq)
 	if err != nil {
