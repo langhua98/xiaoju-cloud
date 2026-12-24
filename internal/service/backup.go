@@ -118,8 +118,57 @@ func (s *Service) SyncBackupOnce(ctx context.Context) (int, error) {
 	return copied, errors.Join(errs...)
 }
 
-// copyToBackup 从主存储流式读取分块密文写入备份存储，并用记录的 sha256 校验写入的内容。
+// copyRetry：在 Telegram 里直接复制失败（备份 Bot 不在主频道里之类）以后，隔多久再试。
+var copyRetry = time.Hour
+
+// copyToBackup 把一个分块复制到备份存储，并核对内容和记录的 sha256 一样。
+// 能在存储端直接复制时（storage.Copier：Telegram 里从主频道转发到备份频道）先这样做，不占本机的上传带宽，
+// 只把备份读回来核对（下载快）；不行再从主存储读出来、写进备份存储。
 func (s *Service) copyToBackup(ctx context.Context, p *meta.Part) error {
+	if c, ok := s.backup.(storage.Copier); ok && time.Now().Unix() >= s.copyOff.Load() {
+		err := s.copyInStorage(ctx, c, p)
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+		s.copyOff.Store(time.Now().Add(copyRetry).Unix())
+		s.log.Warn("backup: cannot copy inside storage, uploading the copy instead for a while",
+			"retry_in", copyRetry, "err", err)
+	}
+	return s.uploadToBackup(ctx, p)
+}
+
+func (s *Service) copyInStorage(ctx context.Context, c storage.Copier, p *meta.Part) error {
+	loc, size, err := c.Copy(ctx, storage.Location{ChannelID: p.ChannelID, MessageID: p.MessageID})
+	if err != nil {
+		return err
+	}
+	drop := func(why error) error {
+		if derr := s.backup.Delete(context.WithoutCancel(ctx), []storage.Location{loc}); derr != nil {
+			s.log.Error("delete bad backup copy", "err", derr)
+		}
+		return why
+	}
+	if size >= 0 && size != p.Size {
+		return drop(fmt.Errorf("copied part has %d bytes, want %d", size, p.Size))
+	}
+	src, err := s.backup.ReadRange(ctx, loc, 0, p.Size)
+	if err != nil {
+		return drop(fmt.Errorf("read copied part: %w", err))
+	}
+	h := sha256.New()
+	_, err = io.Copy(h, src)
+	src.Close()
+	if err != nil {
+		return drop(fmt.Errorf("read copied part: %w", err))
+	}
+	if !bytes.Equal(h.Sum(nil), p.SHA256) {
+		return drop(fmt.Errorf("copied part does not match recorded sha256"))
+	}
+	return s.store.SetPartBackup(ctx, p.FileID, p.PartNo, loc.ChannelID, loc.MessageID)
+}
+
+// uploadToBackup 从主存储流式读取分块密文写入备份存储，并用记录的 sha256 校验写入的内容。
+func (s *Service) uploadToBackup(ctx context.Context, p *meta.Part) error {
 	src, err := s.driver.ReadRange(ctx, storage.Location{ChannelID: p.ChannelID, MessageID: p.MessageID}, 0, p.Size)
 	if err != nil {
 		return fmt.Errorf("read primary: %w", err)

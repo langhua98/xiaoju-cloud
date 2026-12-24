@@ -33,6 +33,13 @@ type Driver interface {
 
 var ErrNotFound = errors.New("storage: part not found")
 
+// Copier 是能在存储端直接复制别处一个分块的驱动：Telegram 上是把主频道的消息转发（不带「转发自」）到备份频道，
+// 在 Telegram 机房里完成，不用先下载再上传（云盘在家里电脑上时，上传带宽只有几 Mbps）。
+// 返回新分块的位置和存储端看到的大小；来源读不到（比如这个 Bot 不在主频道里）时返回错误，调用方改用下载再上传。
+type Copier interface {
+	Copy(ctx context.Context, src Location) (Location, int64, error)
+}
+
 // ErrUndeletable：存储端不让删这些分块了。Telegram 只让 Bot 删 48 小时以内发的消息
 // （官方限制，管理员 Bot 也一样），回收站放满 30 天再删时一定会碰到。
 // 分块是用文件自己的密钥加密的，密钥只在数据库里：删掉文件记录以后，留在频道里的分块谁也读不出来。

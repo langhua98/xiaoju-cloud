@@ -11,6 +11,7 @@ import (
 	"github.com/langhua98/xiaoju-cloud/internal/api"
 	"github.com/langhua98/xiaoju-cloud/internal/config"
 	"github.com/langhua98/xiaoju-cloud/internal/relay"
+	"github.com/langhua98/xiaoju-cloud/internal/thumb"
 )
 
 // serveRelay：XIAOJU_RELAY_UPSTREAM 设了时只做视频中转（见 internal/relay）和直播中转（见 internal/api/live_relay.go）。
@@ -39,6 +40,7 @@ func serveRelay(ctx context.Context, cfg *config.Config, log *slog.Logger) error
 	rs := relay.New(relay.Options{
 		Upstream: cfg.RelayUpstream, AdminToken: cfg.AdminToken, MasterKey: cfg.MasterKey,
 		Driver: driver, Backup: backup, Log: log.With("component", "relay"),
+		Thumbs: thumb.New(cfg.TempDir), // 照片大图（/rp/）在机房里缩小，不从家里的上传带宽送
 	})
 	// 直播也走中转（见 internal/api/live_relay.go）：画面不经过家里电脑
 	mux := http.NewServeMux()

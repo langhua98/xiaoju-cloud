@@ -33,6 +33,7 @@ import (
 	"github.com/langhua98/xiaoju-cloud/internal/meta"
 	"github.com/langhua98/xiaoju-cloud/internal/service"
 	"github.com/langhua98/xiaoju-cloud/internal/storage"
+	"github.com/langhua98/xiaoju-cloud/internal/thumb"
 )
 
 // KeyHeader 是中转向家里电脑要索引时带的认证头。
@@ -64,7 +65,8 @@ type Options struct {
 	Driver     storage.Driver
 	Backup     storage.Driver // 可选：主频道读不到时读备份频道
 	Log        *slog.Logger
-	Client     *http.Client // 测试用；nil 用默认
+	Client     *http.Client     // 测试用；nil 用默认
+	Thumbs     *thumb.Generator // 照片大图（/rp/）用；nil 时不做大图
 }
 
 type Server struct {
@@ -74,6 +76,8 @@ type Server struct {
 
 	mu    sync.Mutex
 	cache map[string]cached
+
+	previews *previewCache
 }
 
 type cached struct {
@@ -87,16 +91,24 @@ func New(opt Options) *Server {
 	if c == nil {
 		c = &http.Client{Timeout: 30 * time.Second}
 	}
-	return &Server{opt: opt, key: Key(opt.AdminToken), client: c, cache: map[string]cached{}}
+	return &Server{opt: opt, key: Key(opt.AdminToken), client: c, cache: map[string]cached{}, previews: newPreviewCache()}
 }
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		// 家里电脑每 5 分钟来问一次；"previews" 表示这个中转能做照片大图（/rp/），电脑看到才把大图链接指到这里
+		if s.opt.Thumbs != nil && len(s.opt.Thumbs.Tools()) > 0 {
+			w.Write([]byte("ok previews"))
+			return
+		}
+		w.Write([]byte("ok"))
+	})
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("xiaoju-cloud video relay (read-only)\n"))
 	})
 	mux.HandleFunc("GET /rl/{id}", s.serve)
+	mux.HandleFunc("GET /rp/{id}", s.preview)
 	return mux
 }
 

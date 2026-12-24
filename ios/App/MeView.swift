@@ -40,7 +40,7 @@ struct MeView: View {
                 Section {
                     Button { showWeb = true } label: { TileLabel("在网页里打开", symbol: "safari", color: .fileDocument, chevron: true) }
                     if cloud.signedIn {
-                        Button(role: .destructive) { cloud.signOut() } label: { TileLabel("退出登录", symbol: "rectangle.portrait.and.arrow.right", color: .danger, titleColor: .danger) }
+                        Button(role: .destructive) { ThumbLoader.shared.forgetAll(); cloud.signOut() } label: { TileLabel("退出登录", symbol: "rectangle.portrait.and.arrow.right", color: .danger, titleColor: .danger) }
                     }
                 } footer: {
                     Text("退出登录只影响在 App 里看照片、文件，自动备份照常跑。")
