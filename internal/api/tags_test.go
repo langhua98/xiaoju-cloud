@@ -197,6 +197,9 @@ func TestSearchTags(t *testing.T) {
 	if res = call("GET", "/api/map?cell=1&year=2025", nil); len(res["clusters"].([]any)) != 1 {
 		t.Fatalf("map 2025 = %v", res)
 	}
+	if y, _ := json.Marshal(res["years"]); string(y) != "[2025,2024]" {
+		t.Fatalf("years = %s", y)
+	}
 	c := res["clusters"].([]any)[0].(map[string]any)
 	if c["name"] != "京都" || c["count"].(float64) != 1 || c["cover"] == "" {
 		t.Fatalf("cluster = %v", c)
@@ -256,6 +259,14 @@ func TestSearchTags(t *testing.T) {
 	kids := call("GET", "/api/folders/"+folder+"/children?sort=name", nil)["items"].([]any)
 	if kids[0].(map[string]any)["name"] != "IMG_0002.MOV" {
 		t.Fatalf("sorted by name = %v", kids)
+	}
+	if p := call("GET", "/api/folders/"+folder+"/children?limit=10&offset=1", nil)["items"].([]any)[0].(map[string]any)["place"]; p != "京都" {
+		t.Fatalf("place = %v", p)
+	}
+	for f, want := range map[string]int{folder: 1, uuid.NewString(): 0} {
+		if got := call("GET", "/api/search?folder="+f+"&q="+url.QueryEscape("京都"), nil)["items"].([]any); len(got) != want {
+			t.Fatalf("search in %s = %v", f, got)
+		}
 	}
 	// PDF 是刚上传的，按时间排在最前面，所以照片从第 1 个开始
 	if want := "2025-10@1x1 2024-2@2x1"; strings.Join(got, " ") != want || res["photos"].(float64) != 1 || res["videos"].(float64) != 1 {

@@ -103,18 +103,18 @@ type GeoPoint struct {
 	Lat   float64
 	Lon   float64
 	Place string
+	At    time.Time
 }
 
 // GeoPoints 列出有拍摄坐标的照片、视频，新的在前。
-func (s *Store) GeoPoints(ctx context.Context, userID uuid.UUID, from, to *time.Time) ([]GeoPoint, error) {
+func (s *Store) GeoPoints(ctx context.Context, userID uuid.UUID) ([]GeoPoint, error) {
 	rows, err := s.db.Query(ctx, treeCTE+`
 		SELECT f.id, f.lat, f.lon, COALESCE((
-		       SELECT g.tag FROM file_tags g WHERE g.file_id = f.id AND g.kind = 'place' ORDER BY g.pos DESC LIMIT 1), '')
+		       SELECT g.tag FROM file_tags g WHERE g.file_id = f.id AND g.kind = 'place' ORDER BY g.pos DESC LIMIT 1), ''),
+		       COALESCE(f.taken_at, f.created_at)
 		FROM tree t JOIN files f ON f.id = t.id
 		WHERE f.type = 'file' AND f.lat IS NOT NULL AND f.lon IS NOT NULL
-		  AND ($4::timestamptz IS NULL OR COALESCE(f.taken_at, f.created_at) >= $4)
-		  AND ($5::timestamptz IS NULL OR COALESCE(f.taken_at, f.created_at) < $5)
-		ORDER BY COALESCE(f.taken_at, f.created_at) DESC, f.id`, userID, nil, false, from, to)
+		ORDER BY COALESCE(f.taken_at, f.created_at) DESC, f.id`, userID, nil, false)
 	if err != nil {
 		return nil, err
 	}
@@ -122,7 +122,7 @@ func (s *Store) GeoPoints(ctx context.Context, userID uuid.UUID, from, to *time.
 	var out []GeoPoint
 	for rows.Next() {
 		var p GeoPoint
-		if err := rows.Scan(&p.ID, &p.Lat, &p.Lon, &p.Place); err != nil {
+		if err := rows.Scan(&p.ID, &p.Lat, &p.Lon, &p.Place, &p.At); err != nil {
 			return nil, err
 		}
 		out = append(out, p)

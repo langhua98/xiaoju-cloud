@@ -2,6 +2,7 @@ package api
 
 import (
 	"cmp"
+	"context"
 	"math"
 	"net/http"
 	"path"
@@ -107,6 +108,28 @@ func isVideoFile(f *meta.File) bool {
 		hasExt(f, ".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm", ".3gp", ".wmv", ".flv", ".mts"))
 }
 
+// withPlaces 给照片、视频附上拍摄地。
+func (s *Server) withPlaces(ctx context.Context, items []listItem) error {
+	var ids []uuid.UUID
+	for _, it := range items {
+		if it.Type == meta.TypeFile {
+			ids = append(ids, it.ID)
+		}
+	}
+	tags, err := s.svc.Store().TagsOf(ctx, ids)
+	if err != nil {
+		return err
+	}
+	for i := range items {
+		for _, t := range tags[items[i].ID] {
+			if t.Kind == "place" {
+				items[i].Place = t.Name // 国家、省、城市依次排，留最后一个
+			}
+		}
+	}
+	return nil
+}
+
 type tagItem struct {
 	meta.FileTag
 	Count int64  `json:"count"`
@@ -190,6 +213,10 @@ func (s *Server) library(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	if err := s.withPlaces(r.Context(), items); err != nil {
+		s.fail(w, err)
+		return
+	}
 	resp := map[string]any{"items": items, "total": total}
 	if end := q.Offset + len(items); len(items) > 0 && end < total {
 		resp["next"] = end
@@ -236,10 +263,20 @@ func (s *Server) photoMap(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	points, err := s.svc.Store().GeoPoints(r.Context(), s.userID, from, to)
+	all, err := s.svc.Store().GeoPoints(r.Context(), s.userID)
 	if err != nil {
 		s.fail(w, err)
 		return
+	}
+	// years 是所有照片去过的年份（不管现在筛的哪年），App 用来排年份按钮
+	years, points := []int{}, make([]meta.GeoPoint, 0, len(all))
+	for _, p := range all {
+		if y := p.At.In(s.loc).Year(); len(years) == 0 || years[len(years)-1] != y {
+			years = append(years, y)
+		}
+		if from == nil || (!p.At.Before(*from) && p.At.Before(*to)) {
+			points = append(points, p)
+		}
 	}
 	_, noGeo, err := s.svc.Store().Library(r.Context(), s.userID, meta.LibraryQuery{NoGeo: true, From: from, To: to, Limit: 0})
 	if err != nil {
@@ -269,7 +306,7 @@ func (s *Server) photoMap(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSONGzip(w, r, http.StatusOK, map[string]any{
-		"clusters": out, "cell": cell / 4, "located": len(points), "unlocated": noGeo, "places": len(places),
+		"clusters": out, "cell": cell / 4, "located": len(points), "unlocated": noGeo, "places": len(places), "years": years,
 	})
 }
 

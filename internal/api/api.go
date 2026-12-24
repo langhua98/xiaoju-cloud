@@ -329,6 +329,12 @@ func (s *Server) listChildren(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	if resp["total"] != nil {
+		if err := s.withPlaces(r.Context(), out); err != nil {
+			s.fail(w, err)
+			return
+		}
+	}
 	resp["items"] = out
 	writeJSONGzip(w, r, http.StatusOK, resp)
 }

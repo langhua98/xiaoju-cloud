@@ -32,6 +32,7 @@ type listItem struct {
 	Duration float64            `json:"duration,omitempty"`
 	Counts   *meta.FolderCounts `json:"counts,omitempty"`
 	Cover    string             `json:"cover,omitempty"` // 文件夹封面的缩略图地址
+	Place    string             `json:"place,omitempty"` // 拍摄地（最细的那一级），分批取时才带，App 写在日期旁边
 }
 
 func (s *Server) withThumbs(ctx context.Context, files []*meta.File) ([]listItem, error) {
