@@ -145,6 +145,14 @@ final class Cloud: ObservableObject {
         try await get("/api/folders/\(folder ?? "root")/children", as: ItemList.self).items
     }
 
+    // 全盘搜索：名字、自动标签（拍摄地、设备、截图……）、拍摄年月（“2025年10月”），空格分开的每个词都要对上
+    func search(_ q: String, limit: Int = 300) async throws -> [CloudItem] {
+        // 只留 ASCII 字母数字，中文、空格、&、+ 都编码（+ 在服务端会被当成空格）
+        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        let escaped = q.addingPercentEncoding(withAllowedCharacters: allowed) ?? q
+        return try await get("/api/search?q=\(escaped)&limit=\(limit)", as: ItemList.self).items
+    }
+
     // 按需分批取目录内容：页面先取第一批显示，滑到底部时再取下一批（相册上万张时不用一下子全拉下来）。
     // 老服务端不认 limit 时一次给全、没有 next，照样能用。
     static let pageSize = 200
@@ -351,6 +359,13 @@ struct CloudItem: Decodable, Identifiable, Hashable {
     let duration: Double?
     let counts: Counts?
     let cover: String?
+    let path: String?  // 搜索结果才有：从根目录算起的路径
+    let tags: [Tag]?   // 搜索结果才有：自动标签
+
+    struct Tag: Decodable, Hashable {
+        let name: String
+        let kind: String // type | place | device | source
+    }
 
     struct Counts: Decodable, Hashable {
         let photos: Int
@@ -359,7 +374,7 @@ struct CloudItem: Decodable, Identifiable, Hashable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, type, size, mime, thumb, duration, counts, cover
+        case id, name, type, size, mime, thumb, duration, counts, cover, path, tags
         case parentID = "parent_id"
         case takenAt = "taken_at"
         case createdAt = "created_at"
