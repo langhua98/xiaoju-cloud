@@ -2,8 +2,8 @@ import QuickLook
 import SwiftUI
 import UniformTypeIdentifiers
 
-// 「文件」页：像「文件」App 一样一层层浏览云盘。顶上搜索全部文件（名字、自动标签：拍摄地、设备、截图……，
-// 结果下面写着在哪个文件夹、列出标签）、按类型筛选；
+// 「文件」页：像「文件」App 一样一层层浏览云盘。顶上搜索整个云盘（名字、自动标签：拍摄地、设备、截图……，
+// 结果下面写着在哪个文件夹、列出标签；在子文件夹里可以改成「只搜这里」），排序、按类型筛选；上传、下载的进度浮在底部；
 // 右上角「＋」上传文件、新建文件夹（都放进当前文件夹）；文件右边有分享（直链）、下载（存到「文件」）两个按钮；
 // 左滑删除，长按重命名、分享、存到「照片」「文件」。点「选择」多选：点一下勾一个，手指在左边勾选圈那一列上下划（或两指按住划）连着勾一片，
 // 「全选」，再一起删除；删除后可以撤销。
@@ -26,6 +26,8 @@ struct FolderView: View {
     @State private var found: [CloudItem]? // 全盘搜索的结果；nil = 没在搜或者还没搜完
     @State private var searchError = ""
     @State private var kind = FileKind.all
+    @State private var onlyHere = false // 搜索范围：false 整个云盘，true 这个文件夹
+    @AppStorage("files.sort") private var sort = Sort.time
     @State private var importing = false
     @State private var naming: Naming?
     @State private var newName = ""
@@ -44,6 +46,19 @@ struct FolderView: View {
     @State private var confirmDelete = false
     @State private var undo: [CloudItem] = []      // 刚移进回收站的，可以撤销
     @State private var deleting = ""
+
+    enum Sort: String, CaseIterable, Identifiable {
+        case time = "", name, size, type
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .time: return "最新在前"
+            case .name: return "按名字"
+            case .size: return "大的在前"
+            case .type: return "按类型"
+            }
+        }
+    }
 
     private var editing: Bool { editMode.isEditing }
 
@@ -76,46 +91,33 @@ struct FolderView: View {
 
     var body: some View {
         List(selection: $selected) {
-            Section {
-                Picker("类型", selection: $kind) {
-                    ForEach(FileKind.allCases) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .listRowSeparator(.hidden)
-            }
-            if !uploading.isEmpty {
-                Label(uploading, systemImage: "arrow.up.circle").font(.footnote)
-            }
-            if let progress, !status.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Label(status, systemImage: "arrow.down.circle").font(.footnote).lineLimit(1)
-                        Spacer()
-                        Button("取消") { downloading?.cancel() }.font(.footnote).buttonStyle(.borderless)
+            // 排序、类型：能横滑的小标签
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    if !searching {
+                        Menu {
+                            Picker("排序", selection: $sort) {
+                                ForEach(Sort.allCases) { Text($0.title).tag($0) }
+                            }
+                        } label: {
+                            Chip(title: sort.title, symbol: "arrow.up.arrow.down")
+                        }
                     }
-                    ProgressView(value: progress).tint(.brand)
+                    ForEach(FileKind.allCases) { k in
+                        Button { withAnimation { kind = k } } label: { Chip(title: k.rawValue, on: kind == k) }
+                    }
                 }
-            } else if !status.isEmpty {
-                Label(status, systemImage: "checkmark.circle").font(.footnote)
+                .buttonStyle(.plain)
+                .padding(.horizontal, 16)
             }
+            .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 8, trailing: 0))
+            .listRowSeparator(.hidden)
+            .selectionDisabled()
             if !error.isEmpty {
                 Text(error).font(.footnote).foregroundStyle(.red)
             }
             if searching && !searchError.isEmpty {
                 Text(searchError).font(.footnote).foregroundStyle(.red)
-            }
-            if !deleting.isEmpty {
-                Label(deleting, systemImage: "trash").font(.footnote)
-            } else if !undo.isEmpty {
-                HStack {
-                    Label("已移进回收站 \(undo.count) 项", systemImage: "trash").font(.footnote)
-                    Spacer()
-                    Button("撤销") { Task { await restoreUndo() } }.font(.footnote.bold()).buttonStyle(.borderless)
-                }
-                .task(id: undo.map(\.id)) {
-                    try? await Task.sleep(for: .seconds(8))
-                    if !Task.isCancelled { undo = [] }
-                }
             }
             ForEach(shown) { item in
                 row(item)
@@ -145,7 +147,7 @@ struct FolderView: View {
             // 滑到底部：取下一批（加进来以后还在屏幕上就接着取）
             if next != nil && !searching {
                 ProgressView().frame(maxWidth: .infinity).listRowSeparator(.hidden)
-                    .task(id: items.count) { await loadMore() }
+                    .task(id: "\(sort.rawValue)-\(items.count)") { await loadMore() }
             }
             if searching && found == nil && searchError.isEmpty {
                 ProgressView().frame(maxWidth: .infinity).listRowSeparator(.hidden)
@@ -173,6 +175,8 @@ struct FolderView: View {
                 }
                 .padding(.horizontal, 20).padding(.vertical, 12)
                 .background(.bar)
+            } else {
+                notice
             }
         }
         .confirmationDialog(deleteTitle, isPresented: $confirmDelete, titleVisibility: .visible) {
@@ -181,26 +185,38 @@ struct FolderView: View {
             Text("删除后马上可以撤销；30 天内也可以在「我的 → 回收站」里恢复。")
         }
         .overlay { if loading && items.isEmpty { ProgressView() } }
-        .searchable(text: $query, prompt: "搜索全部文件：名字、地点、设备")
-        .task(id: query) { await search() }
+        .searchable(text: $query, prompt: "搜索整个云盘：名字、地点、设备")
+        .searchScopes($onlyHere, activation: .onSearchPresentation) {
+            if folder != nil {
+                Text("整个云盘").tag(false)
+                Text("只搜这里").tag(true)
+            }
+        }
+        .task(id: "\(onlyHere)\(query)") { await search() }
+        .onChange(of: sort) { _, _ in Task { await load() } }
         .navigationTitle(folder?.name ?? "文件")
         .toolbar {
-            Menu {
-                Button("上传文件", systemImage: "doc.badge.plus") { importing = true }
-                Button("新建文件夹", systemImage: "folder.badge.plus") {
-                    newName = ""
-                    naming = .newFolder
-                }
-            } label: {
-                Image(systemName: "plus")
+            if folder == nil && !editing {
+                ToolbarItem(placement: .topBarTrailing) { BackupPill() }
+                ToolbarSpacer(.fixed, placement: .topBarTrailing)
             }
-            if !items.isEmpty || editing {
-                Button(editing ? "完成" : "选择") {
-                    withAnimation { editMode = editing ? .inactive : .active }
-                    selected = []
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Menu {
+                    Button("上传文件", systemImage: "doc.badge.plus") { importing = true }
+                    Button("新建文件夹", systemImage: "folder.badge.plus") {
+                        newName = ""
+                        naming = .newFolder
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                }
+                if !items.isEmpty || editing {
+                    Button(editing ? "完成" : "选择") {
+                        withAnimation { editMode = editing ? .inactive : .active }
+                        selected = []
+                    }
                 }
             }
-            if folder == nil && !editing { BackupRing() }
         }
         .refreshable { await Task { await load() }.value }
         .task { await load() }
@@ -214,7 +230,10 @@ struct FolderView: View {
             Button("好") { Task { await applyName() } }
         }
         .fullScreenCover(item: $viewing) { item in
-            MediaViewer(items: shown.filter(\.isMedia), start: item) { gone in items.removeAll { $0.id == gone.id } }
+            MediaViewer(items: shown.filter(\.isMedia), start: item) { gone in
+                items.removeAll { $0.id == gone.id }
+                found?.removeAll { $0.id == gone.id }
+            }
         }
         .sheet(item: $sharing) { ShareLinkSheet(item: $0) }
         .quickLookPreview($preview)
@@ -225,6 +244,55 @@ struct FolderView: View {
             }
             cleanExport()
         }
+    }
+
+    // 上传、下载、删除的进度和「撤销」：浮在底部，滑到哪都看得见，不把列表往下挤
+    @ViewBuilder
+    private var notice: some View {
+        VStack(spacing: 8) {
+            if !uploading.isEmpty {
+                bubble { Label(uploading, systemImage: "arrow.up.circle").lineLimit(1) }
+            }
+            if let progress, !status.isEmpty {
+                bubble {
+                    VStack(spacing: 8) {
+                        HStack {
+                            Label(status, systemImage: "arrow.down.circle").lineLimit(1).truncationMode(.middle)
+                            Spacer()
+                            Button("取消") { downloading?.cancel() }.foregroundStyle(Color.brand)
+                        }
+                        ProgressView(value: progress).tint(.brand)
+                    }
+                }
+            } else if !status.isEmpty {
+                bubble { Label(status, systemImage: "checkmark.circle").lineLimit(1) }
+            }
+            if !deleting.isEmpty {
+                bubble { Label(deleting, systemImage: "trash") }
+            } else if !undo.isEmpty {
+                bubble {
+                    HStack {
+                        Label("已移进回收站 \(undo.count) 项", systemImage: "trash")
+                        Spacer()
+                        Button("撤销") { Task { await restoreUndo() } }.foregroundStyle(Color.brand)
+                    }
+                }
+                .task(id: undo.map(\.id)) {
+                    try? await Task.sleep(for: .seconds(8))
+                    if !Task.isCancelled { undo = [] }
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+    }
+
+    private func bubble<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        content()
+            .font(.footnote.weight(.semibold))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16).padding(.vertical, 12)
+            .glassEffect(.regular, in: .rect(cornerRadius: 20))
+            .padding(.bottom, 8)
     }
 
     // 一行：点名字打开；文件右边两个按钮，分享（生成直链）、下载（存到「文件」）。
@@ -258,7 +326,7 @@ struct FolderView: View {
                         Text(item.name).lineLimit(1).truncationMode(.middle)
                         Text(detail(item)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         if searching, let path = item.path {
-                            Text("在「\(Self.parentPath(path))」").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            Text("在「\(onlyHere && !path.dropFirst().contains("/") ? "这个文件夹" : Self.parentPath(path))」").font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
                         if searching, let tags = item.tags, !tags.isEmpty {
                             TagLine(tags: tags, query: query)
@@ -369,7 +437,7 @@ struct FolderView: View {
         defer { loading = false }
         do {
             // 先取第一批显示，滑到底部再取下一批（见 loadMore）
-            let page = try await Cloud.shared.childrenPage(of: folder?.id, offset: 0)
+            let page = try await Cloud.shared.childrenPage(of: folder?.id, offset: 0, sort: sort.rawValue)
             items = page.items
             next = page.next
             error = ""
@@ -388,7 +456,7 @@ struct FolderView: View {
         try? await Task.sleep(for: .milliseconds(300))
         guard !Task.isCancelled else { return }
         do {
-            let res = try await Cloud.shared.search(q)
+            let res = try await Cloud.shared.search(q, folder: onlyHere ? folder?.id : nil)
             guard !Task.isCancelled else { return }
             found = res
         } catch {
@@ -405,9 +473,10 @@ struct FolderView: View {
 
     private func loadMore() async {
         guard let at = next else { return }
+        let by = sort
         do {
-            let page = try await Cloud.shared.childrenPage(of: folder?.id, offset: at)
-            guard next == at else { return } // 这期间刷新过了
+            let page = try await Cloud.shared.childrenPage(of: folder?.id, offset: at, sort: by.rawValue)
+            guard next == at, sort == by else { return } // 这期间刷新过了
             items = Cloud.merge(items, page.items)
             next = page.next
         } catch {

@@ -146,21 +146,23 @@ final class Cloud: ObservableObject {
     }
 
     // 全盘搜索：名字、自动标签（拍摄地、设备、截图……）、拍摄年月（“2025年10月”），空格分开的每个词都要对上
-    func search(_ q: String, limit: Int = 300) async throws -> [CloudItem] {
-        // 只留 ASCII 字母数字，中文、空格、&、+ 都编码（+ 在服务端会被当成空格）
-        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
-        let escaped = q.addingPercentEncoding(withAllowedCharacters: allowed) ?? q
-        return try await get("/api/search?q=\(escaped)&limit=\(limit)", as: ItemList.self).items
+    // folder：只在这个文件夹里（任意层）找
+    static let searchLimit = 300
+
+    func search(_ q: String, folder: String? = nil) async throws -> [CloudItem] {
+        var params = ["q": q, "limit": String(Self.searchLimit)]
+        if let folder { params["folder"] = folder }
+        return try await get("/api/search?" + Self.query(params), as: ItemList.self).items
     }
 
     // 按需分批取目录内容：页面先取第一批显示，滑到底部时再取下一批（相册上万张时不用一下子全拉下来）。
     // 老服务端不认 limit 时一次给全、没有 next，照样能用。
     static let pageSize = 200
 
-    func childrenPage(of folder: String?, offset: Int, limit: Int = Cloud.pageSize) async throws -> ItemPage {
-        let page = try await get("/api/folders/\(folder ?? "root")/children?limit=\(limit)&offset=\(offset)", as: ItemPage.self)
+    func childrenPage(of folder: String?, offset: Int, limit: Int = Cloud.pageSize, sort: String = "") async throws -> ItemPage {
+        let page = try await get("/api/folders/\(folder ?? "root")/children?limit=\(limit)&offset=\(offset)" + (sort.isEmpty ? "" : "&sort=\(sort)"), as: ItemPage.self)
         // next 没往后走（服务端出错）就当没有下一批，免得一直重复取
-        if let n = page.next, n <= offset { return ItemPage(items: page.items, next: nil) }
+        if let n = page.next, n <= offset { return ItemPage(items: page.items, next: nil, total: page.total) }
         return page
     }
 
@@ -335,6 +337,7 @@ struct ItemList: Decodable {
 struct ItemPage: Decodable {
     let items: [CloudItem]
     let next: Int?
+    let total: Int?
 }
 
 extension Error {
@@ -361,6 +364,7 @@ struct CloudItem: Decodable, Identifiable, Hashable {
     let cover: String?
     let path: String?  // 搜索结果才有：从根目录算起的路径
     let tags: [Tag]?   // 搜索结果才有：自动标签
+    let place: String? // 分批取时才有：拍摄地（城市）
 
     struct Tag: Decodable, Hashable {
         let name: String
@@ -374,7 +378,7 @@ struct CloudItem: Decodable, Identifiable, Hashable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, type, size, mime, thumb, duration, counts, cover, path, tags
+        case id, name, type, size, mime, thumb, duration, counts, cover, path, tags, place
         case parentID = "parent_id"
         case takenAt = "taken_at"
         case createdAt = "created_at"

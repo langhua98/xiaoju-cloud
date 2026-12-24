@@ -14,15 +14,25 @@ type FileTag struct {
 	Kind string `json:"kind"`
 }
 
-// SetTags 换掉一个文件的标签，并记下是哪一版规则打的。文件在这期间被永久删除时什么也不做。
-func (s *Store) SetTags(ctx context.Context, fileID uuid.UUID, tags []FileTag, version int) error {
+// Geo 是拍摄坐标（度；南纬、西经为负）。
+type Geo struct {
+	Lat float64 `json:"lat"`
+	Lon float64 `json:"lon"`
+}
+
+// SetTags 换掉一个文件的标签和拍摄坐标（没有时传 nil），并记下是哪一版规则打的。文件在这期间被永久删除时什么也不做。
+func (s *Store) SetTags(ctx context.Context, fileID uuid.UUID, tags []FileTag, geo *Geo, version int) error {
+	var lat, lon *float64
+	if geo != nil {
+		lat, lon = &geo.Lat, &geo.Lon
+	}
 	names := make([]string, len(tags))
 	kinds := make([]string, len(tags))
 	for i, t := range tags {
 		names[i], kinds[i] = t.Name, t.Kind
 	}
 	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `UPDATE files SET tags_version = $2 WHERE id = $1`, fileID, version)
+		tag, err := tx.Exec(ctx, `UPDATE files SET tags_version = $2, lat = $3, lon = $4 WHERE id = $1`, fileID, version, lat, lon)
 		if err != nil || tag.RowsAffected() == 0 {
 			return err
 		}

@@ -91,7 +91,12 @@ make run
 | `GET` | `/api/files/{id}` | 文件元数据 |
 | `GET` | `/api/files/{id}/content[?inline=1]` | 下载，支持 `Range` |
 | `POST` | `/api/files/{id}/link` | 生成 6 小时有效的签名下载链接 `/dl/{id}?exp=..&sig=..`（无需认证头，可加 `&inline=1` 在线预览）；照片另给 `preview`：大图预览 `/pv/{id}?..`（最长边 1600 的 JPEG）；配置了视频中转时视频另给 `stream`（见「视频中转」） |
-| `GET` | `/api/search?q=&private=1&cursor=&limit=` | 全盘搜文件和文件夹（不分大小写，不含回收站）：搜索词按空格分开，每个词都要出现在名字、自动标签或拍摄年月（“2025年10月”）里；`{"items":[{文件,"path","thumb","tags":[{"name","kind"}]}],"next_cursor"}`；私密文件夹里的带 `private=1` 才搜 |
+| `GET` | `/api/search?q=&folder=&private=1&cursor=&limit=` | 全盘搜文件和文件夹（不分大小写，不含回收站）：搜索词按空格分开，每个词都要出现在名字、自动标签或拍摄年月（“2025年10月”）里；`{"items":[{文件,"path","thumb","tags":[{"name","kind"}]}],"next_cursor"}`；私密文件夹里的带 `private=1` 才搜；带 `folder=` 只在那个文件夹里找 |
+| `GET` | `/api/tags` | 所有自动标签和数量、封面（不含私密文件夹里的），地点只列到城市那一级 |
+| `GET` | `/api/library?tag=&year=&nogeo=1&cell=&cells=&limit=&offset=` | 整个网盘里有某个标签的、某一年的、没有拍摄坐标的、或者地图上某一叠里的文件，拍摄时间新的在前；`{"items","total","next"}` |
+| `GET` | `/api/map?cell=&year=&south=&west=&north=&east=` | 按拍摄坐标把照片聚成一叠一叠（App 的地图）：`{"clusters":[{"lat","lon","count","name","cover","cells"}],…}`，`cell`、`cells` 原样传给 `/api/library` 就是这一叠里的照片 |
+| `GET` | `/api/folders/{id}/timeline` | 每个月有几张照片、从 `/children` 的第几个开始（App 按月跳转） |
+| `GET` | `/api/files/{id}/info` | 自动标签、所在文件夹的路径（App 看大图的信息卡） |
 | `GET` | `/api/duplicates` | 内容完全一样的文件，按 SHA-256 分组：`{"groups":[{"sha256","size","files":[{文件,"path","in_private","thumb"}]}],"extra_bytes"}`（回收站里的不算） |
 | `POST` | `/api/shares` | 分享链接：`{"file_id","expires_days"（0 不过期）,"password"}` → `{"id","token","expires_at","has_password"}`；网页地址是 `share.html#token` |
 | `GET` / `DELETE` | `/api/shares`、`/api/shares/{id}` | 列出、撤销分享链接 |

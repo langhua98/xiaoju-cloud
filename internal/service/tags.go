@@ -16,14 +16,18 @@ import (
 // 自动标签（internal/tags）：照片、视频在生成缩略图时顺便打（拍摄地、设备要读文件里的元数据，这时已经读了）；
 // 其他文件上传完当场打（只看名字和类型）。之前上传的在服务启动后由 BackfillTags 补上。
 
-// tagFile 按文件名、类型和元数据 m（没有时为 nil）给文件打标签。
+// tagFile 按文件名、类型和元数据 m（没有时为 nil）给文件打标签，顺便记下拍摄坐标。
 func (s *Service) tagFile(ctx context.Context, f *meta.File, m *thumb.Meta) {
 	ts := tags.For(f.Name, f.Mime, m)
 	out := make([]meta.FileTag, len(ts))
 	for i, t := range ts {
 		out[i] = meta.FileTag{Name: t.Name, Kind: t.Kind}
 	}
-	if err := s.store.SetTags(ctx, f.ID, out, tags.Version); err != nil && ctx.Err() == nil {
+	var geo *meta.Geo
+	if m != nil && m.HasGPS {
+		geo = &meta.Geo{Lat: m.Lat, Lon: m.Lon}
+	}
+	if err := s.store.SetTags(ctx, f.ID, out, geo, tags.Version); err != nil && ctx.Err() == nil {
 		s.log.Warn("saving tags failed; will retry after restart", "file", f.ID, "err", err)
 	}
 }
