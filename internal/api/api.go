@@ -225,7 +225,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("/mcp", s.cors(s.requireAgent(s.mcp)))
 	// 签名下载链接不需要请求头认证，浏览器可以直接打开、<video> 可以直接播放。
 	mux.HandleFunc("GET /dl/{id}", s.tracked(s.signedDownload))
-	mux.HandleFunc("GET /thumb/{id}", s.thumbnail)
+	// 带上跨域头：网页的 Service Worker（web/sw.js）要看到状态码，才知道哪些缩略图能存下来
+	mux.Handle("GET /thumb/{id}", s.cors(http.HandlerFunc(s.thumbnail)))
 	mux.HandleFunc("GET /pv/{id}", s.signedPreview)
 	// 视频中转来要索引（见 relay_upstream.go）
 	mux.HandleFunc("GET /relay/files/{id}", s.relayIndex)
@@ -473,6 +474,12 @@ func (s *Server) createLink(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")
 		return
 	}
+	// prefetch=1：看大图时提前取旁边几张。开了格子口令时不给（提前取的不该算“看了几张”，也不能用来绕过抽查）
+	if r.URL.Query().Get("prefetch") == "1" && s.gridRequired() &&
+		(strings.HasPrefix(f.Mime, "image/") || strings.HasPrefix(f.Mime, "video/")) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "prefetch is off while the grid passcode is on", "code": "no_prefetch"})
+		return
+	}
 	if !s.mediaGate(w, r, f) {
 		return
 	}
@@ -482,13 +489,13 @@ func (s *Server) createLink(w http.ResponseWriter, r *http.Request) {
 		"url":        fmt.Sprintf("/dl/%s?exp=%d&sig=%s", id, exp, sig),
 		"expires_at": time.Unix(exp, 0).UTC(),
 	}
-	// 视频另给一个走中转的播放地址（机房直接从 Telegram 取，不受家里电脑上传带宽限制）
+	// 视频、照片另给一个走中转的原文件地址（机房直接从 Telegram 取，不受家里电脑上传带宽限制）
 	if st := s.streamLink(f, fmt.Sprintf("exp=%d&sig=%s", exp, sig)); st != "" {
 		link["stream"] = st
 	}
 	// 照片、视频另给一个大图预览的地址（最长边 1600 的 JPEG）：照片先显示它，放大看细节时再换原图；视频开始播放前先铺满显示它
 	if s.svc.CanPreview(f) {
-		link["preview"] = fmt.Sprintf("/pv/%s?exp=%d&sig=%s", id, exp, sig)
+		link["preview"] = s.previewLink(f, fmt.Sprintf("exp=%d&sig=%s", exp, sig))
 	}
 	writeJSON(w, http.StatusOK, link)
 }

@@ -218,6 +218,8 @@ curl -H "$T" -H "Range: bytes=0-1048575" "http://localhost:8080/api/files/<id>/c
 
 **缩略图**：服务端生成 320×320、居中裁剪的 JPEG。照片用 libvips（认得 iPhone 的 HEIC，按拍摄方向转正），视频用 ffmpeg
 截第一帧，并且只从 Telegram 拉取视频的索引和第一帧，不下载整个视频。上传完在后台生成，没生成过的第一次显示时现做（最多同时 3 张）。
+App 和网页按文件 ID 把缩略图存在手机 / 浏览器里（App：`Caches/thumbs`，最多约 600MB；网页：`web/sw.js` 放进 Cache Storage），
+地址里的过期时间每 6 小时变一次也不用重下；自己点「退出登录」时清掉。
 缩略图用主密钥加密后存在**数据库**里（每张约 10–20 KB，一万张约 150 MB，注意免费数据库的容量），不占 Telegram 的发送频率；
 永久删除文件时一起删掉。缩略图很小，**不计入**格子口令的抽查；签名和下载链接分开，不能用来下载原图。
 Docker 镜像里装了 `vips-tools vips-heif ffmpeg`（`xiaoju thumb 输入 输出.jpg` 可以检查）；没装时不生成，网页显示图标。
@@ -329,6 +331,11 @@ make test-integration   # 含 PostgreSQL 集成测试（需要 make db）
   主频道写失败时备份里已写的这块也删掉）；
 - 下载时主频道读不到（消息被删、频道不可用等）自动改读备份；
 - 后台任务每隔一段时间把还没有备份的分块（包括启用前上传的旧文件）从主频道复制过去，并用 sha256 校验；
+- **在 Telegram 里直接转发，不重新上传**（可选，云盘在家里电脑上时建议打开）：把**备份 Bot** 也加进**主频道**当管理员
+  （不用给任何权限，能读就行；主频道不能开「限制保存内容」）。之后复制分块用 `messages.forwardMessages`（`drop_author`，
+  不带「转发自」）在 Telegram 机房里完成，家里的上传带宽只用一次；转发完把备份读回来核对 sha256（只占下载带宽）。
+  备份 Bot 不在主频道里、转发失败时自动改回「读出来再上传」，一小时后再试（`service/backup.go` 的 `copyToBackup`）。
+  代价：两个账号不再完全隔开，Telegram 那边可能只存一份文件；主频道、主账号被封时备份仍在；
 - 永久删除时两边都不删（只从目录里拿掉，可以找回）；
 - `GET /api/backup/status` 查看进度：`{"enabled":true,"parts":120,"backed_up":118,...}`。
 
@@ -341,9 +348,14 @@ make test-integration   # 含 PostgreSQL 集成测试（需要 make db）
 `internal/relay`：另一台机房里的服务（Hugging Face Space，`XIAOJU_RELAY_UPSTREAM=<家里电脑地址>`）只做视频中转，
 不连数据库：手机拿着电脑签的链接 `/rl/{id}?exp&sig` 来，中转向电脑 `GET /relay/files/{id}?exp&sig`（带 `X-Relay-Key`，
 由管理员令牌算出）要索引（分块位置 + 包裹过的 DEK），用主密钥解开，直接从 Telegram 读分块、解密、按 Range 发回去。
-电脑上设 `XIAOJU_RELAY_URL=<中转地址>` 后，视频的 `POST /api/files/{id}/link` 多给一个 `stream`；电脑每 5 分钟检查中转
+电脑上设 `XIAOJU_RELAY_URL=<中转地址>` 后，视频（和照片的原图）的 `POST /api/files/{id}/link` 多给一个 `stream`；电脑每 5 分钟检查中转
 （顺便防止 Space 休眠），不在线时不给 `stream`。网页、App 有 `stream` 先用它，播不了再换回 `url`。部署见
 [deploy/windows/README.md](deploy/windows/README.md#视频中转看视频快)（仓库变量 `HF_DEPLOY=relay`）。
+
+照片大图也走中转：中转上另有 `GET /rp/{id}?exp&sig`（和 `/rl/` 同一个签名），从 Telegram 取原图、在机房里缩小成最长边 1600 的 JPEG
+（`internal/relay/preview.go`，只缓存在中转内存里约 128MB）。新版中转的 `/healthz` 回 `ok previews`，电脑看到才把 `link` 的
+`preview` 换成中转的完整地址，否则照旧是家里电脑的 `/pv/`。网页看大图时还会用 `link?prefetch=1` 提前取左右各两张的大图
+（开了格子口令时服务端回 409 `no_prefetch`，不提前取，也不算“看了几张”）。
 
 直播中转：中转上另有 `GET /live?room&role&exp&sig`，和 `/api/agent/v1/stream` 是同一个直播通道（只在中转内存里转）。
 中转不认 agent 令牌，由电脑发 5 分钟有效的通行证：`GET /api/agent/v1/stream/relay?room=&role=pub|sub`

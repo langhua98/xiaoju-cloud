@@ -33,8 +33,9 @@ type Driver struct {
 	channel *tg.InputChannel
 	threads int
 
-	mu    sync.Mutex
-	cache map[int64]cachedLocation
+	mu      sync.Mutex
+	cache   map[int64]cachedLocation
+	sources map[int64]*tg.InputChannel // Copy 用：别的频道（主频道）解析出来的 access_hash
 }
 
 type cachedLocation struct {
@@ -97,6 +98,91 @@ func (d *Driver) Put(ctx context.Context, req storage.PutRequest) (storage.Locat
 		return storage.Location{}, err
 	}
 	return storage.Location{ChannelID: d.channel.ChannelID, MessageID: int64(msgID)}, nil
+}
+
+// Copy 把另一个频道里的一条消息复制到本频道：messages.forwardMessages 加 drop_author（不带「转发自」，说明照留），
+// 在 Telegram 机房里完成，不经过本机的上传带宽。这个 Bot 必须能读来源频道（被加进了那个频道）。
+func (d *Driver) Copy(ctx context.Context, src storage.Location) (storage.Location, int64, error) {
+	from, err := d.source(ctx, src.ChannelID)
+	if err != nil {
+		return storage.Location{}, 0, err
+	}
+	randomID, err := randomInt64()
+	if err != nil {
+		return storage.Location{}, 0, err
+	}
+	updates, err := d.api.MessagesForwardMessages(ctx, &tg.MessagesForwardMessagesRequest{
+		FromPeer:   &tg.InputPeerChannel{ChannelID: from.ChannelID, AccessHash: from.AccessHash},
+		ID:         []int{int(src.MessageID)},
+		RandomID:   []int64{randomID},
+		ToPeer:     &tg.InputPeerChannel{ChannelID: d.channel.ChannelID, AccessHash: d.channel.AccessHash},
+		DropAuthor: true,
+	})
+	if err != nil {
+		return storage.Location{}, 0, fmt.Errorf("forward message: %w", err)
+	}
+	msgID, err := extractMessageID(updates, randomID)
+	if err != nil {
+		return storage.Location{}, 0, err
+	}
+	return storage.Location{ChannelID: d.channel.ChannelID, MessageID: int64(msgID)}, documentSize(updates, msgID), nil
+}
+
+// source 解析来源频道（Bot 用 access_hash=0 能查到自己所在的频道），解析过的记住。
+func (d *Driver) source(ctx context.Context, channelID int64) (*tg.InputChannel, error) {
+	id := NormalizeChannelID(channelID)
+	d.mu.Lock()
+	ch := d.sources[id]
+	d.mu.Unlock()
+	if ch != nil {
+		return ch, nil
+	}
+	res, err := d.api.ChannelsGetChannels(ctx, []tg.InputChannelClass{&tg.InputChannel{ChannelID: id}})
+	if err != nil {
+		return nil, fmt.Errorf("resolve source channel %d (is this bot in it?): %w", id, err)
+	}
+	for _, chat := range res.GetChats() {
+		if c, ok := chat.(*tg.Channel); ok && c.ID == id {
+			ch = c.AsInput()
+		}
+	}
+	if ch == nil {
+		return nil, fmt.Errorf("source channel %d not visible to this bot (add it to that channel)", id)
+	}
+	d.mu.Lock()
+	if d.sources == nil {
+		d.sources = map[int64]*tg.InputChannel{}
+	}
+	d.sources[id] = ch
+	d.mu.Unlock()
+	return ch, nil
+}
+
+// documentSize 从 updates 里找到消息 msgID 的文件大小；找不到返回 -1。
+func documentSize(updates tg.UpdatesClass, msgID int) int64 {
+	var list []tg.UpdateClass
+	switch u := updates.(type) {
+	case *tg.Updates:
+		list = u.Updates
+	case *tg.UpdatesCombined:
+		list = u.Updates
+	}
+	for _, upd := range list {
+		u, ok := upd.(*tg.UpdateNewChannelMessage)
+		if !ok {
+			continue
+		}
+		m, ok := u.Message.(*tg.Message)
+		if !ok || m.ID != msgID {
+			continue
+		}
+		if media, ok := m.Media.(*tg.MessageMediaDocument); ok {
+			if doc, ok := media.Document.(*tg.Document); ok {
+				return doc.Size
+			}
+		}
+	}
+	return -1
 }
 
 func (d *Driver) ReadRange(ctx context.Context, loc storage.Location, offset, length int64) (io.ReadCloser, error) {

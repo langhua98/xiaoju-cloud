@@ -269,6 +269,15 @@ func (p *Pool) List(ctx context.Context, minMessageID int64, fn func(storage.Obj
 	return p.primary().List(ctx, minMessageID, fn)
 }
 
+// Copy 用主 Bot（要把它加进来源频道，见 storage.Copier）。额外的 Bot 不用加。
+func (p *Pool) Copy(ctx context.Context, src storage.Location) (storage.Location, int64, error) {
+	c, ok := p.primary().(storage.Copier)
+	if !ok {
+		return storage.Location{}, 0, fmt.Errorf("telegram: primary bot cannot copy")
+	}
+	return c.Copy(ctx, src)
+}
+
 // Pin、Pinned 用主 Bot（置顶不常用，不用轮流）。
 func (p *Pool) Pin(ctx context.Context, loc storage.Location, unpin bool) error {
 	pin, ok := p.primary().(storage.Pinner)

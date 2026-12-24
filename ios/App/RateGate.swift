@@ -62,30 +62,49 @@ actor RateGate {
     }
 }
 
-// 缩略图：服务端给的签名地址（/thumb/…，6–12 小时有效）。内存里留一份，系统的网络缓存（URLCache）存在磁盘上，
-// 来回滑不用重下。格子滑出屏幕时还没轮到的就取消，不发请求；被限流时等一会儿再下，不显示成坏图。
+// 缩略图：服务端给的签名地址（/thumb/{id}?exp=..&sig=..，6–12 小时有效）。
+// 地址里的过期时间每 6 小时变一次，按地址缓存的话，过了 6 小时就全部当新图重下（家里电脑往外送数据只有几 Mbps，一屏要等好几秒）。
+// 同一个文件的缩略图永远不变，所以按「文件 ID + 大小」存：内存里留一份，磁盘上（Caches/thumbs）存一份，看过的以后都不用再下。
+// 格子滑出屏幕时还没轮到的就取消，不发请求；被限流时等一会儿再下，不显示成坏图。
 @MainActor
 final class ThumbLoader {
     static let shared = ThumbLoader()
 
-    private let memory: NSCache<NSURL, UIImage> = {
-        let c = NSCache<NSURL, UIImage>()
+    private let memory: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
         c.countLimit = 600
         return c
     }()
 
-    func cached(_ url: URL) -> UIImage? { memory.object(forKey: url as NSURL) }
+    private let disk = ThumbDisk()
+
+    // 缓存的键：/thumb/{id} 加上 size（large 是视频的大图），不含会变的 exp、sig
+    nonisolated static func key(_ url: URL) -> String {
+        let parts = URLComponents(url: url, resolvingAgainstBaseURL: true)
+        let size = parts?.queryItems?.first { $0.name == "size" }?.value
+        let id = url.lastPathComponent
+        return size.map { "\(id)-\($0)" } ?? id
+    }
+
+    func cached(_ url: URL) -> UIImage? { memory.object(forKey: Self.key(url) as NSString) }
+
+    // 自己点「退出登录」时清掉（登录过期被退出时不清，重新登录还能用）
+    func forgetAll() {
+        memory.removeAllObjects()
+        Task { await disk.removeAll() }
+    }
 
     func load(_ url: URL) async -> UIImage? {
-        if let hit = cached(url) { return hit }
-        // 系统缓存里有就不用排队，也不算请求
-        let request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 30)
-        if let stored = URLCache.shared.cachedResponse(for: request), let image = UIImage(data: stored.data) {
-            memory.setObject(image, forKey: url as NSURL)
+        let key = Self.key(url)
+        if let hit = memory.object(forKey: key as NSString) { return hit }
+        // 磁盘上有就不用排队，也不算请求
+        if let image = await disk.read(key) {
+            memory.setObject(image, forKey: key as NSString)
             return image
         }
         await RateGate.shared.takeThumbSlot()
         defer { Task { await RateGate.shared.giveThumbSlot() } }
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
         for _ in 0..<4 {
             if Task.isCancelled { return nil }
             do {
@@ -99,13 +118,74 @@ final class ThumbLoader {
                 }
                 guard http.map({ (200..<300).contains($0.statusCode) }) ?? false, let image = UIImage(data: data) else { return nil }
                 await RateGate.shared.ok()
-                memory.setObject(image, forKey: url as NSURL)
+                memory.setObject(image, forKey: key as NSString)
+                await disk.write(key, data)
                 return image
             } catch {
                 return nil
             }
         }
         return nil
+    }
+}
+
+// 缩略图的磁盘缓存：Caches/thumbs/{id}.jpg。系统空间紧张时会自己清 Caches；超过 600MB 时删掉最久没看的，删到 400MB。
+actor ThumbDisk {
+    private let dir: URL
+    private let limit: Int64 = 600 << 20
+    private let target: Int64 = 400 << 20
+    private var written: Int64 = 0
+
+    init() {
+        dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("thumbs", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        Task { await self.trim() }
+    }
+
+    private func file(_ key: String) -> URL {
+        // key 是 UUID（可能带 -large），只留安全的字符
+        let safe = key.filter { $0.isLetter || $0.isNumber || $0 == "-" }
+        return dir.appendingPathComponent(safe + ".jpg")
+    }
+
+    func read(_ key: String) -> UIImage? {
+        let f = file(key)
+        guard let data = try? Data(contentsOf: f), let image = UIImage(data: data) else { return nil }
+        // 记下最近看过（按修改时间清理）
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: f.path)
+        return image
+    }
+
+    func write(_ key: String, _ data: Data) {
+        try? data.write(to: file(key), options: .atomic)
+        written += Int64(data.count)
+        if written > 64 << 20 {
+            written = 0
+            trim()
+        }
+    }
+
+    func removeAll() {
+        try? FileManager.default.removeItem(at: dir)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        written = 0
+    }
+
+    private func trim() {
+        let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
+        guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: keys) else { return }
+        var items = files.compactMap { f -> (URL, Date, Int64)? in
+            guard let v = try? f.resourceValues(forKeys: Set(keys)) else { return nil }
+            return (f, v.contentModificationDate ?? .distantPast, Int64(v.fileSize ?? 0))
+        }
+        var total = items.reduce(0) { $0 + $1.2 }
+        guard total > limit else { return }
+        items.sort { $0.1 < $1.1 }
+        for (f, _, size) in items {
+            if total <= target { break }
+            try? FileManager.default.removeItem(at: f)
+            total -= size
+        }
     }
 }
 
