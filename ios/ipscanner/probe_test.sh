@@ -4,26 +4,24 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 services=src/IPScanner/Services
 
-sudo ifconfig feth0 create
-sudo ifconfig feth1 create
-sudo ifconfig feth0 peer feth1
-sudo ifconfig feth1 up
-sudo ifconfig feth0 inet 10.99.0.1/24 up
-# 两台"开着防火墙的设备"：地址解析得到，但什么都不回应
-sudo arp -s 10.99.0.50 02:11:22:33:44:50
-sudo arp -s 10.99.0.51 02:11:22:33:44:51
-# 一台"会回应的设备"
-python3 -c "
-import socket
-s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-s.bind(('10.99.0.1', 1900))
-while True:
-    s.sendto(b'ok', s.recvfrom(2048)[1])" &
-responder=$!
-trap 'kill $responder; sudo ifconfig feth0 destroy; sudo ifconfig feth1 destroy' EXIT
-
 mkdir -p probe-test
 cp "$here/probe_test.swift" probe-test/main.swift
 xcrun swiftc -swift-version 6 -o probe-test/run probe-test/main.swift \
   "$services"/{HostProbe,PortScanService}.swift "$services"/Concurrency/{AsyncSemaphore,ResumeOnce}.swift
-probe-test/run
+
+sudo ifconfig feth0 create
+sudo ifconfig feth1 create
+trap 'sudo pkill -f probe_test_devices.py || true; kill $(jobs -p) 2>/dev/null || true; sudo ifconfig feth0 destroy; sudo ifconfig feth1 destroy' EXIT
+sudo ifconfig feth0 peer feth1
+sudo ifconfig feth1 up
+sudo ifconfig feth0 inet 10.99.0.1/24 up
+# 两台只回应地址查询的设备，和一台会回应 SSDP 的设备
+sudo python3 "$here/probe_test_devices.py" &
+python3 -c "
+import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind(('10.99.0.1', 1900))
+while True: s.sendto(b'ok', s.recvfrom(2048)[1])" &
+sleep 2
+
+probe-test/run || { arp -an -i feth0 | grep -v incomplete || true; exit 1; }

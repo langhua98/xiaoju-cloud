@@ -10,7 +10,7 @@
   - 关掉 iCloud 同步（自己签名没有这个权限），把几处写死的文字改成可翻译的；
   - 找到更多设备：端口拒绝连接也算在线；新增 `HostProbe.swift`，不回应 ping 的设备也能发现；
 - `fetch.sh`、`build.sh`：取源码和汉化、编译；
-- `probe_test.sh`：在虚拟网卡上测试设备探测。
+- `probe_test.sh`（以及 `probe_test.swift`、`probe_test_devices.py`）：在虚拟网卡上测试设备探测。
 
 推送到 `main` 以外的分支，或手动运行 Actions 里的「Build IPScanner (Chinese)」，会重新编译并覆盖 Release「ipscanner」。
 
