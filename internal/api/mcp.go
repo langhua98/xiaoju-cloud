@@ -156,8 +156,8 @@ var mcpTools = []mcpTool{
 			id := argStr(args, "id")
 			return textResult(s.rest(r, s.agentGetItem, "GET", "/api/agent/v1/items/"+url.PathEscape(id)+"?limit=1", nil, nil, map[string]string{"id": id}))
 		}},
-	{Name: "search_files", Title: "Search", Description: "Search by name, type, mime prefix (image/, video/), taken date range (YYYY-MM-DD), size, inside a folder.",
-		InputSchema: obj(map[string]any{"query": str("Part of the name (case-insensitive)"), "type": str("file or folder"), "mime": str("Mime prefix, e.g. image/"),
+	{Name: "search_files", Title: "Search", Description: "Search by name or automatic tag (place like 京都, device like iPhone 15 Pro, 截图, 照片, 视频, PDF, 微信), taken month (2025年10月), type, mime prefix (image/, video/), taken date range (YYYY-MM-DD), size, inside a folder. Results carry their tags.",
+		InputSchema: obj(map[string]any{"query": str("Words separated by spaces; each must appear in the name, a tag or the taken month (case-insensitive)"), "type": str("file or folder"), "mime": str("Mime prefix, e.g. image/"),
 			"taken_from": str("YYYY-MM-DD"), "taken_to": str("YYYY-MM-DD (inclusive)"), "min_size": num("Bytes"), "max_size": num("Bytes"),
 			"in": str("Folder path or id to search in"), "cursor": str("next_cursor"), "limit": num("At most 1000")}),
 		Annotations: readOnly, scope: ScopeRead,

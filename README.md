@@ -91,7 +91,7 @@ make run
 | `GET` | `/api/files/{id}` | 文件元数据 |
 | `GET` | `/api/files/{id}/content[?inline=1]` | 下载，支持 `Range` |
 | `POST` | `/api/files/{id}/link` | 生成 6 小时有效的签名下载链接 `/dl/{id}?exp=..&sig=..`（无需认证头，可加 `&inline=1` 在线预览）；照片另给 `preview`：大图预览 `/pv/{id}?..`（最长边 1600 的 JPEG）；配置了视频中转时视频另给 `stream`（见「视频中转」） |
-| `GET` | `/api/search?q=&private=1&cursor=&limit=` | 全盘按名字搜文件和文件夹（不分大小写，不含回收站）：`{"items":[{文件,"path","thumb"}],"next_cursor"}`；私密文件夹里的带 `private=1` 才搜 |
+| `GET` | `/api/search?q=&private=1&cursor=&limit=` | 全盘搜文件和文件夹（不分大小写，不含回收站）：搜索词按空格分开，每个词都要出现在名字、自动标签或拍摄年月（“2025年10月”）里；`{"items":[{文件,"path","thumb","tags":[{"name","kind"}]}],"next_cursor"}`；私密文件夹里的带 `private=1` 才搜 |
 | `GET` | `/api/duplicates` | 内容完全一样的文件，按 SHA-256 分组：`{"groups":[{"sha256","size","files":[{文件,"path","in_private","thumb"}]}],"extra_bytes"}`（回收站里的不算） |
 | `POST` | `/api/shares` | 分享链接：`{"file_id","expires_days"（0 不过期）,"password"}` → `{"id","token","expires_at","has_password"}`；网页地址是 `share.html#token` |
 | `GET` / `DELETE` | `/api/shares`、`/api/shares/{id}` | 列出、撤销分享链接 |
@@ -221,6 +221,28 @@ Docker 镜像里装了 `vips-tools vips-heif ffmpeg`（`xiaoju thumb 输入 输�
 没登录时自动换成新版；已登录时顶部提示“网页有新版本”（令牌和会话只在内存里，刷新后要重新登录）。
 
 本地预览：`python3 -m http.server -d web 8090`，服务端设置 `XIAOJU_CORS_ORIGINS=http://localhost:8090`。
+
+## 自动标签
+
+上传后按**文件自带的信息**自动打标签，全盘搜索（网页、AI 的 `/search` 和 MCP `search_files`）同时搜名字和标签，
+结果里列出标签、和搜索词对上的标出来。**不识别图片内容**（2026-12 选定），照片不交给任何 AI 或外部服务。
+
+| 种类 | 例子 | 从哪来 |
+|---|---|---|
+| 类型 `type` | 照片、截图、视频、录屏、音频、PDF、文档、表格、演示文稿、压缩包、安装包 | 文件类型、扩展名；截图看 iPhone 写的 EXIF UserComment 和文件名 |
+| 拍摄地 `place` | 日本、京都府、京都 | 照片 EXIF / 视频元数据里的 GPS，用内置的离线地名表换成地名（`internal/places`），不联网 |
+| 设备 `device` | iPhone 15 Pro、SONY、自拍 | EXIF 的相机型号、厂商、镜头（前置镜头 = 自拍），视频的 com.apple.quicktime.model |
+| 来源 `source` | 微信 | 文件名（mmexport、wx_camera） |
+
+拍摄年月不存成标签，搜索时直接按 `taken_at`（没有时按上传时间、`XIAOJU_TIMEZONE` 时区）比，搜“2025年10月”“2024年”都行；
+英文和常见说法有别名（photo → 照片、wechat → 微信，见 `internal/tags`）。
+
+- 照片、视频在生成缩略图时顺便打（这时已经读了元数据）；其他文件上传完当场打。表 `file_tags`，迁移 `0021_tags`。
+- 老文件：服务启动后先补缩略图，再由 `BackfillTags` 补标签（`files.tags_version` 小于 `tags.Version` 的）：照片只读 EXIF 那一小段，
+  视频让 ffmpeg 只读索引，不重新生成缩略图；一个接一个地做，读失败的下次启动再试。改了规则把 `tags.Version` 加一就会重打。
+- 地名表 `internal/places/places.tsv.gz`（约 550 KB）来自 [GeoNames](https://www.geonames.org)（CC BY 4.0）人口 1.5 万以上的约 3.4 万个城市，
+  有简体中文名的用中文；离最近的城市 30 km 以内才认城市，150 km 以内只认国家和省。重新生成见 `internal/places/gen/main.go`。
+- 还没做：手动加、删标签，按标签浏览的页面。
 
 ## AI agent 接口（REST + MCP）
 
@@ -584,6 +606,7 @@ Hugging Face 门口另外按 IP 限流：手机这个 IP 一段时间里请求�
   这里参考了它 1.x 版（MIT 许可，Copyright (c) 2024 divyam234）的三个做法，代码是自己写的：下载时并发预读几块
   （`internal/reader/tg_reader.go`）、多个 Bot 轮流用（`internal/tgc/bot_selector.go`）、请求限速的默认值。
   它 2.0 版（2026-10 重写）删掉了许可证，那一版的代码没有用；按内容去重、断点续传只参考了思路。
+- 地名数据：[GeoNames](https://www.geonames.org)（CC BY 4.0），见「自动标签」。
 - 用到的库：[gotd/td](https://github.com/gotd/td)（MIT）、[pgx](https://github.com/jackc/pgx)（MIT）、
   [go-webauthn](https://github.com/go-webauthn/webauthn)（BSD-3）、[google/uuid](https://github.com/google/uuid)（BSD-3）、
   `golang.org/x/time`（BSD-3）；镜像里的 libvips、ffmpeg 作为独立程序调用；快捷指令用 [Cherri](https://github.com/electrikmilk/cherri) 编译。

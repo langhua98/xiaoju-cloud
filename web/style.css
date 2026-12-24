@@ -1526,3 +1526,6 @@ dialog:not([open]) { display: none; }
   cursor: pointer;
 }
 td.name .fname small.fpath { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+td.name .fname small.ftags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
+td.name .fname .ftag { padding: 0 6px; border-radius: 999px; background: var(--surface-2); font-size: 11px; line-height: 18px; }
+td.name .fname .ftag.hit { background: var(--accent-soft); font-weight: 600; }

@@ -167,7 +167,10 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 	go svc.RunMaintenance(ctx, time.Hour)
 	// 定期检查（启动 10 分钟后开始，查完一轮每小时看一次有没有到期要查的）
 	go svc.RunScrub(ctx, 10*time.Minute, time.Hour)
-	go svc.BackfillThumbnails(ctx)
+	go func() {
+		svc.BackfillThumbnails(ctx) // 重新生成缩略图时顺便打标签，剩下的再由 BackfillTags 补
+		svc.BackfillTags(ctx)
+	}()
 	// 数据库自动备份：每天一次，存进网盘「数据库备份」文件夹和两个频道的置顶消息（见 service/dbbackup.go）
 	svc.EnableDBBackup(service.DBBackupOptions{UserID: userID, Every: cfg.DBBackupEvery, Location: cfg.Location})
 	go svc.RunDBBackup(ctx, 15*time.Minute)

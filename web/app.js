@@ -1658,6 +1658,14 @@ function rowFor(f) {
     mk("small", { textContent: folder ? "文件夹" : `${f.live ? "实况 · " : ""}${formatSize(f.size)} · ${formatDate(when)}` }));
   // 搜索结果：带上所在的文件夹
   if (f.path != null) fname.append(mk("small", { className: "fpath", textContent: `在「${parentPath(f.path)}」` }));
+  // 搜索结果：自动标签（拍摄地、设备、截图……），和搜索词对上的标出来，说明为什么搜到
+  if (f.path != null && f.tags && f.tags.length) {
+    const words = (state.searchQ || "").toLowerCase().split(/\s+/).filter(Boolean);
+    const hit = (t) => words.some((w) => t.name.toLowerCase().includes(w));
+    const tags = [...f.tags].sort((a, b) => hit(b) - hit(a)).slice(0, 8);
+    fname.append(mk("small", { className: "ftags" },
+      ...tags.map((t) => mk("span", { className: hit(t) ? "ftag hit" : "ftag", textContent: t.name }))));
+  }
   name.append(mk("div", { className: cover ? "cell has-cover" : "cell" }, mk("span", { className: "check" }, icon("check")), lead, fname));
   const size = mk("td", { className: "size", textContent: folder ? "—" : formatSize(f.size) });
   const date = mk("td", { className: "date", textContent: formatDate(when), title: (f.taken_at ? "拍摄于 " : "修改于 ") + formatDate(when) });
