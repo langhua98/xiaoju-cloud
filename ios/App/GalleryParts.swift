@@ -24,7 +24,7 @@ struct PeriodGrid: View {
     let onPick: (Timeline.Month) -> Void
 
     private var groups: [(year: Int, months: [Timeline.Month])] {
-        Dictionary(grouping: timeline.months, by: \.year).map { ($0.key, $0.value) }.sorted { $0.0 > $1.0 }
+        Dictionary(grouping: timeline.months, by: \.year).map { (year: $0.key, months: $0.value) }.sorted { $0.year > $1.year }
     }
 
     var body: some View {
