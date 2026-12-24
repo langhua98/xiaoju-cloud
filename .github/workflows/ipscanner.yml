@@ -1,0 +1,120 @@
+name: Build IPScanner (Chinese)
+
+# 局域网扫描 App IPScanner 的中文版（ios/ipscanner/），和小桔备份无关。
+# 源码取自 AlainL88/IPScanner 的固定提交，打补丁、写入中文后编译成没签名的 .ipa，
+# 在模拟器里能正常打开才发布到 Release「ipscanner」（每次覆盖）。
+on:
+  workflow_dispatch:
+  push:
+    branches-ignore: [main]
+    paths: ["ios/ipscanner/**", ".github/workflows/ipscanner.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ipscanner-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UPSTREAM: https://github.com/AlainL88/IPScanner
+  UPSTREAM_COMMIT: 3ba50df4dcd0eae2064bcbb0615e6c4bf71f0996
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: device, sdk: iphoneos, destination: "generic/platform=iOS" }
+          - { target: simulator, sdk: iphonesimulator, destination: "generic/platform=iOS Simulator" }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get the source and apply the Chinese translation
+        run: |
+          git init -q src
+          git -C src fetch -q --depth 1 "$UPSTREAM" "$UPSTREAM_COMMIT"
+          git -C src checkout -q FETCH_HEAD
+          git -C src apply "$PWD/ios/ipscanner/source.patch"
+          python3 ios/ipscanner/localize.py src
+      - name: Pick the newest Xcode 26
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+          xcodebuild -version
+      - name: Build
+        working-directory: src
+        run: |
+          set -o pipefail
+          xcodebuild build -project IPScanner.xcodeproj -scheme IPScanner -configuration Release \
+            -sdk ${{ matrix.sdk }} -destination '${{ matrix.destination }}' -derivedDataPath build \
+            ARCHS=arm64 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
+            > ../build.log 2>&1 || { grep -E "error:|BUILD FAILED" ../build.log | sort -u | head -40; tail -40 ../build.log; exit 1; }
+          tail -3 ../build.log
+      # 只留中文：手机系统是别的语言时也显示中文
+      - name: Keep only Chinese
+        run: |
+          app=src/build/Build/Products/Release-${{ matrix.sdk }}/IPScanner.app
+          ls -d "$app"/*.lproj
+          test -s "$app/zh-Hans.lproj/Localizable.strings"
+          plutil -p "$app/zh-Hans.lproj/Localizable.strings" | grep -E '开始扫描|扫描端口'
+          rm -rf "$app/en.lproj" "$app/it.lproj"
+          plutil -replace CFBundleDevelopmentRegion -string zh-Hans "$app/Info.plist"
+          plutil -p "$app/Info.plist" | grep -E 'CFBundleIdentifier|ShortVersion|CFBundleVersion|MinimumOSVersion|LocalNetwork|Sideload|Region'
+          mkdir -p out/Payload && ditto "$app" out/Payload/IPScanner.app
+          cp src/LICENSE out/LICENSE-IPScanner.txt
+      - name: Package the IPA
+        if: matrix.target == 'device'
+        run: |
+          cd out
+          version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Payload/IPScanner.app/Info.plist)
+          file Payload/IPScanner.app/IPScanner
+          zip -qry "IPScanner-$version-zh.ipa" Payload
+          rm -rf Payload
+          shasum -a 256 *.ipa
+      # 系统语言保持英文，截图里应该还是中文；只打开，不扫描
+      - name: Open it in the simulator
+        if: matrix.target == 'simulator'
+        run: |
+          udid=$(xcrun simctl list devices available -j | python3 -c "
+          import json, sys
+          runtimes = json.load(sys.stdin)['devices']
+          print([d['udid'] for name in sorted(runtimes) if '.iOS-26' in name for d in runtimes[name] if d['name'].startswith('iPhone')][-1])")
+          xcrun simctl bootstatus "$udid" -b > /dev/null
+          xcrun simctl install "$udid" out/Payload/IPScanner.app
+          xcrun simctl launch "$udid" com.alain.IPScanner
+          sleep 25
+          rm -rf out/* && xcrun simctl io "$udid" screenshot out/first-screen.png
+          xcrun simctl spawn "$udid" launchctl list | grep com.alain.IPScanner
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ipscanner-${{ matrix.target }}
+          path: out/
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: build-log-${{ matrix.target }}
+          path: build.log
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ipscanner-device
+      - name: Publish to the ipscanner release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release delete ipscanner --yes --cleanup-tag || true
+          gh release create ipscanner *.ipa LICENSE-IPScanner.txt --prerelease --target "$GITHUB_SHA" \
+            --title "IPScanner 中文版（构建 ${GITHUB_RUN_NUMBER}）" \
+            --notes "局域网扫描 App，要 iOS 26 以上。没签名，需要自己签名后安装。
+
+          非官方中文版，源码来自 ${UPSTREAM}（提交 ${UPSTREAM_COMMIT::7}，MIT 许可证）。改动见 ios/ipscanner/。"

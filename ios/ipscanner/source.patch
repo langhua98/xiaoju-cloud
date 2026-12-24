@@ -1,0 +1,87 @@
+diff --git a/IPScanner.xcodeproj/project.pbxproj b/IPScanner.xcodeproj/project.pbxproj
+index b03df17..1d85563 100644
+--- a/IPScanner.xcodeproj/project.pbxproj
++++ b/IPScanner.xcodeproj/project.pbxproj
+@@ -164,6 +164,7 @@
+ 				en,
+ 				Base,
+ 				it,
++				"zh-Hans",
+ 			);
+ 			mainGroup = B52156C73030AE8E000013D0;
+ 			minimizedProjectReferenceProxies = 1;
+diff --git a/IPScanner/App/PersistenceController.swift b/IPScanner/App/PersistenceController.swift
+index 9d84b0d..18af607 100644
+--- a/IPScanner/App/PersistenceController.swift
++++ b/IPScanner/App/PersistenceController.swift
+@@ -38,7 +38,10 @@ enum PersistenceController {
+         let isTesting = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil ||
+                         NSClassFromString("XCTestCase") != nil
+ 
+-        if !isTesting {
++        // Sideloaded builds are re-signed without the iCloud entitlement: never touch CloudKit.
++        let isSideloaded = Bundle.main.object(forInfoDictionaryKey: "IPScannerSideload") as? Bool ?? false
++
++        if !isTesting && !isSideloaded {
+             do {
+                 let cloudConfig = ModelConfiguration(
+                     "Cloud",
+diff --git a/IPScanner/Info.plist b/IPScanner/Info.plist
+index 05e41ae..d6f21b2 100644
+--- a/IPScanner/Info.plist
++++ b/IPScanner/Info.plist
+@@ -2,6 +2,8 @@
+ <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+ <plist version="1.0">
+ <dict>
++	<key>IPScannerSideload</key>
++	<true/>
+ 	<key>BGTaskSchedulerPermittedIdentifiers</key>
+ 	<array>
+ 		<string>com.alain.IPScanner.refresh</string>
+diff --git a/IPScanner/Views/ScanList/ScanListView.swift b/IPScanner/Views/ScanList/ScanListView.swift
+index 46b9fba..f57d6bf 100644
+--- a/IPScanner/Views/ScanList/ScanListView.swift
++++ b/IPScanner/Views/ScanList/ScanListView.swift
+@@ -580,7 +580,7 @@ struct ScanListView: View {
+                         filename = "ipscanner-scan.csv"
+                     }
+                     EmailService.compose(
+-                        subject: "IPScanner scan results",
++                        subject: String(localized: "IPScanner scan results"),
+                         body: "",
+                         attachmentName: filename,
+                         attachmentData: data,
+diff --git a/IPScanner/Views/Settings/SettingsView.swift b/IPScanner/Views/Settings/SettingsView.swift
+index 3873104..7e33e56 100644
+--- a/IPScanner/Views/Settings/SettingsView.swift
++++ b/IPScanner/Views/Settings/SettingsView.swift
+@@ -134,12 +134,12 @@ struct SettingsView: View {
+                 )
+                 Button {
+                     let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
+-                    var body = "Descrivi il tuo problema:\n\nApp: IPScanner\nVersione App: \(appVersion)"
++                    var body = "Describe your problem:\n\nApp: IPScanner (unofficial Chinese build)\nApp version: \(appVersion)"
+                     #if os(iOS)
+-                    body += "\nVersione iOS: \(UIDevice.current.systemVersion)"
++                    body += "\niOS version: \(UIDevice.current.systemVersion)"
+                     #endif
+                     EmailService.compose(
+-                        subject: "Richiesta di supporto: IPScanner",
++                        subject: "Support request: IPScanner (unofficial Chinese build)",
+                         body: body,
+                         recipients: ["support@aldeveloping.it"]
+                     )
+diff --git a/IPScanner/Views/Tools/WolToolView.swift b/IPScanner/Views/Tools/WolToolView.swift
+index 2cfe1a4..0705c00 100644
+--- a/IPScanner/Views/Tools/WolToolView.swift
++++ b/IPScanner/Views/Tools/WolToolView.swift
+@@ -25,7 +25,7 @@ struct WolToolView: View {
+                     .textInputAutocapitalization(.never)
+                     .keyboardType(.numbersAndPunctuation)
+                     #endif
+-                TextField("Broadcast", text: $broadcast)
++                TextField(String(localized: "Broadcast"), text: $broadcast)
+                     #if os(iOS)
+                     .textInputAutocapitalization(.never)
+                     #endif
