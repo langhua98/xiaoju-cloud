@@ -2,7 +2,8 @@ import QuickLook
 import SwiftUI
 import UniformTypeIdentifiers
 
-// 「文件」页：像「文件」App 一样一层层浏览云盘。顶上搜索当前文件夹、按类型筛选；
+// 「文件」页：像「文件」App 一样一层层浏览云盘。顶上搜索全部文件（名字、自动标签：拍摄地、设备、截图……，
+// 结果下面写着在哪个文件夹、列出标签）、按类型筛选；
 // 右上角「＋」上传文件、新建文件夹（都放进当前文件夹）；文件右边有分享（直链）、下载（存到「文件」）两个按钮；
 // 左滑删除，长按重命名、分享、存到「照片」「文件」。点「选择」多选：点一下勾一个，手指在左边勾选圈那一列上下划（或两指按住划）连着勾一片，
 // 「全选」，再一起删除；删除后可以撤销。
@@ -22,6 +23,8 @@ struct FolderView: View {
     @State private var next: Int? // 下一批从第几个开始；nil = 取完了
     @State private var error = ""
     @State private var query = ""
+    @State private var found: [CloudItem]? // 全盘搜索的结果；nil = 没在搜或者还没搜完
+    @State private var searchError = ""
     @State private var kind = FileKind.all
     @State private var importing = false
     @State private var naming: Naming?
@@ -62,11 +65,13 @@ struct FolderView: View {
         return "重命名"
     }
 
+    private var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    // 搜索时是全盘搜索的结果，否则是这个文件夹的内容
+    private var source: [CloudItem] { searching ? (found ?? []) : items }
+
     private var shown: [CloudItem] {
-        items.filter { item in
-            (query.isEmpty || item.name.localizedCaseInsensitiveContains(query))
-                && (kind == .all || item.isFolder || item.kind == kind)
-        }
+        source.filter { kind == .all || $0.isFolder || $0.kind == kind }
     }
 
     var body: some View {
@@ -95,6 +100,9 @@ struct FolderView: View {
             }
             if !error.isEmpty {
                 Text(error).font(.footnote).foregroundStyle(.red)
+            }
+            if searching && !searchError.isEmpty {
+                Text(searchError).font(.footnote).foregroundStyle(.red)
             }
             if !deleting.isEmpty {
                 Label(deleting, systemImage: "trash").font(.footnote)
@@ -135,12 +143,14 @@ struct FolderView: View {
                     }
             }
             // 滑到底部：取下一批（加进来以后还在屏幕上就接着取）
-            if next != nil {
+            if next != nil && !searching {
                 ProgressView().frame(maxWidth: .infinity).listRowSeparator(.hidden)
                     .task(id: items.count) { await loadMore() }
             }
-            if shown.isEmpty && !loading && next == nil {
-                Text(query.isEmpty ? "这里是空的。点右上角 ＋ 上传。" : "没有找到「\(query)」")
+            if searching && found == nil && searchError.isEmpty {
+                ProgressView().frame(maxWidth: .infinity).listRowSeparator(.hidden)
+            } else if shown.isEmpty && !loading && (searching || next == nil) {
+                Text(searching ? "没有找到「\(query)」" : "这里是空的。点右上角 ＋ 上传。")
                     .font(.callout).foregroundStyle(.secondary)
             }
         }
@@ -171,7 +181,8 @@ struct FolderView: View {
             Text("删除后马上可以撤销；30 天内也可以在「我的 → 回收站」里恢复。")
         }
         .overlay { if loading && items.isEmpty { ProgressView() } }
-        .searchable(text: $query, prompt: "搜索这个文件夹")
+        .searchable(text: $query, prompt: "搜索全部文件：名字、地点、设备")
+        .task(id: query) { await search() }
         .navigationTitle(folder?.name ?? "文件")
         .toolbar {
             Menu {
@@ -246,6 +257,12 @@ struct FolderView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(item.name).lineLimit(1).truncationMode(.middle)
                         Text(detail(item)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        if searching, let path = item.path {
+                            Text("在「\(Self.parentPath(path))」").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        if searching, let tags = item.tags, !tags.isEmpty {
+                            TagLine(tags: tags, query: query)
+                        }
                     }
                     Spacer(minLength: 0)
                     if item.isPrivate ?? false {
@@ -361,6 +378,31 @@ struct FolderView: View {
         }
     }
 
+    // 全盘搜索（服务端按名字、自动标签、拍摄年月找，见 /api/search）。打字停下 0.3 秒再搜，改了关键词就取消上一次。
+    // 私密文件夹里的不搜（和网页没解锁时一样）。
+    private func search() async {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        found = nil
+        searchError = ""
+        guard !q.isEmpty else { return }
+        try? await Task.sleep(for: .milliseconds(300))
+        guard !Task.isCancelled else { return }
+        do {
+            let res = try await Cloud.shared.search(q)
+            guard !Task.isCancelled else { return }
+            found = res
+        } catch {
+            if !error.isCancellation { searchError = error.localizedDescription }
+        }
+    }
+
+    // "/旅行/京都/a.jpg" → "旅行/京都"；在最上层的 → "全部文件"
+    static func parentPath(_ path: String) -> String {
+        var parts = path.split(separator: "/")
+        parts.removeLast()
+        return parts.isEmpty ? "全部文件" : parts.joined(separator: "/")
+    }
+
     private func loadMore() async {
         guard let at = next else { return }
         do {
@@ -434,6 +476,7 @@ struct FolderView: View {
         do {
             try await Cloud.shared.trash(item)
             items.removeAll { $0.id == item.id }
+            found?.removeAll { $0.id == item.id }
             undo = [item]
         } catch {
             self.error = error.localizedDescription
@@ -441,14 +484,14 @@ struct FolderView: View {
     }
 
     private var deleteTitle: String {
-        let picked = items.filter { selected.contains($0.id) }
+        let picked = source.filter { selected.contains($0.id) }
         let folders = picked.filter(\.isFolder).count
         return "把 \(picked.count) 项移进回收站？" + (folders > 0 ? "其中 \(folders) 个文件夹里的东西会一起移进去。" : "")
     }
 
     // 选中的一起移进回收站（每次最多 4 个请求）
     private func removeSelected() async {
-        let picked = items.filter { selected.contains($0.id) }
+        let picked = source.filter { selected.contains($0.id) }
         var done: [CloudItem] = []
         deleting = "正在删除 0/\(picked.count)"
         await Cloud.eachLimit(picked) { item in
@@ -457,6 +500,7 @@ struct FolderView: View {
             if ok {
                 done.append(item)
                 items.removeAll { $0.id == item.id }
+                found?.removeAll { $0.id == item.id }
             }
             deleting = "正在删除 \(done.count)/\(picked.count)"
         }
@@ -562,5 +606,28 @@ private struct RowActionPress: ButtonStyle {
         configuration.label
             .scaleEffect(configuration.isPressed ? 0.88 : 1)
             .animation(.spring(duration: 0.2), value: configuration.isPressed)
+    }
+}
+
+// 搜索结果里的一行标签（拍摄地、设备、截图……）：和搜索词对上的排前面、标成品牌色，说明为什么搜到
+struct TagLine: View {
+    let tags: [CloudItem.Tag]
+    let query: String
+
+    private var words: [String] { query.lowercased().split(separator: " ").map(String.init) }
+    private func hit(_ tag: CloudItem.Tag) -> Bool { words.contains { tag.name.lowercased().contains($0) } }
+
+    var body: some View {
+        let sorted = tags.filter(hit) + tags.filter { !hit($0) }
+        HStack(spacing: 4) {
+            ForEach(Array(sorted.prefix(5)), id: \.self) { tag in
+                Text(tag.name)
+                    .font(.caption2.weight(hit(tag) ? .semibold : .regular))
+                    .padding(.horizontal, 6).padding(.vertical, 1)
+                    .background(hit(tag) ? Color.brand.opacity(0.18) : Color.secondary.opacity(0.12), in: Capsule())
+                    .foregroundStyle(hit(tag) ? Color.primary : Color.secondary)
+                    .lineLimit(1)
+            }
+        }
     }
 }
