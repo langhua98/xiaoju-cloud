@@ -1,0 +1,2 @@
+ALTER TABLE files DROP COLUMN lat;
+ALTER TABLE files DROP COLUMN lon;
