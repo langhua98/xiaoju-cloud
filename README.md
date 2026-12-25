@@ -299,6 +299,7 @@ AI 拿到的下载链接（`POST /items/{id}/link`）也不过期，令牌被撤
 | `GET` / `POST` / `PATCH` / `DELETE` | `/shares`、`/shares/{id}` | 这把令牌建的分享；`PATCH {"expires_days"}` 改有效期（0 是永久，链接不变） |
 | `POST` / `GET` | `/requests`、`/requests/{id}` | 申请危险操作 `{"action":"purge","ids":[…],"reason"}`、查结果 |
 | `GET` | `/audit`、`/ops/backup`、`/ops/activity` | 自己的操作记录、备份状态 |
+| `GET` | `/busy` | 人是不是正在用云盘传东西（看视频、下载、手机备份）：`{"busy", "user_transfers", "idle_seconds"}`。监控录像这类后台上传在 busy 时先存在本机，等空闲再传 |
 
 **MCP**（Streamable HTTP，`POST /mcp`，同一个令牌）：工具和上面一一对应（`list_folder`、`search_files`、`view_thumbnail`、`read_file`、
 `upload_file`、`move`、`move_to_trash`、`batch_changes`、`request_dangerous_action`…），只列出令牌有权限的。

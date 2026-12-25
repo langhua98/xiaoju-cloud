@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -84,5 +85,37 @@ func TestGuardBusyAndCounts(t *testing.T) {
 	}
 	if len(s.load.slots) != 0 {
 		t.Fatalf("slot not released")
+	}
+}
+
+func TestBusy(t *testing.T) {
+	s := &Server{load: newLoadGuard()}
+	ask := func() map[string]any {
+		rec := httptest.NewRecorder()
+		s.agentBusy(rec, httptest.NewRequest("GET", "/api/agent/v1/busy", nil))
+		var out map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	if ask()["busy"] != false {
+		t.Fatal("idle server reported busy")
+	}
+	inside := make(chan map[string]any, 1)
+	h := s.guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { inside <- ask() }))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/dl/x", nil))
+	if got := <-inside; got["busy"] != true || got["user_transfers"] != float64(1) {
+		t.Fatalf("during download: %v", got)
+	}
+	if got := ask(); got["busy"] != true || got["user_transfers"] != float64(0) {
+		t.Fatalf("right after download (grace): %v", got)
+	}
+	// agent 自己的上传不算人在用
+	s2 := &Server{load: newLoadGuard()}
+	s2.guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})).
+		ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("PUT", "/api/agent/v1/files", nil))
+	if s2.load.userLast.Load() != 0 {
+		t.Fatal("agent upload counted as user transfer")
 	}
 }

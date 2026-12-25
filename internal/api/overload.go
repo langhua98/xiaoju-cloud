@@ -32,6 +32,11 @@ type loadGuard struct {
 	slots    chan struct{}
 	inflight atomic.Int64
 
+	// 人在用的传输（看视频、下载、手机备份……，不算 agent 令牌和上传链接的请求）：正在进行几个、最后一次什么时候结束。
+	// 监控录像这类后台上传先看一眼（GET /api/agent/v1/busy），人在用时先存在本机，等空闲再传。
+	userXfer atomic.Int64
+	userLast atomic.Int64 // Unix 秒
+
 	mu     sync.Mutex
 	peak   int64
 	counts map[string]*routeCount // 这一分钟里出错或被放弃的请求，按接口
@@ -59,6 +64,34 @@ func longRequest(r *http.Request) bool {
 	return false
 }
 
+// userTransfer：人发起的传文件请求（不是 agent、不是上传链接、不是常驻连接）。
+func userTransfer(r *http.Request) bool {
+	p := r.URL.Path
+	if strings.HasPrefix(p, "/api/agent/") || strings.HasPrefix(p, "/u/") || p == "/mcp" ||
+		strings.HasPrefix(p, "/api/speedtest/") || rawConn(r) {
+		return false
+	}
+	return longRequest(r) || strings.HasPrefix(p, "/relay/files/") // 中转来要索引 = 有人正在通过中转看视频、下载
+}
+
+// GET /api/agent/v1/busy：人是不是正在用云盘传东西。后台上传（监控录像）在 busy 时先等一等。
+//
+//	{"busy": true, "user_transfers": 2, "idle_seconds": 0}
+//
+// busy = 正有人在传，或者最后一次结束还不到 busyGrace（看视频时请求是一段一段的，中间有空档）。
+func (s *Server) agentBusy(w http.ResponseWriter, r *http.Request) {
+	g := s.load
+	n := g.userXfer.Load()
+	idle := int64(-1)
+	if last := g.userLast.Load(); last > 0 {
+		idle = time.Now().Unix() - last
+	}
+	busy := n > 0 || (idle >= 0 && idle < int64(busyGrace/time.Second))
+	writeJSON(w, http.StatusOK, map[string]any{"busy": busy, "user_transfers": n, "idle_seconds": idle})
+}
+
+const busyGrace = 60 * time.Second
+
 // rawConn：要接管连接的请求（websocket），不包装 ResponseWriter，只计数。
 func rawConn(r *http.Request) bool {
 	return strings.EqualFold(r.Header.Get("Upgrade"), "websocket")
@@ -70,6 +103,14 @@ func (s *Server) guard(next http.Handler) http.Handler {
 		n := g.inflight.Add(1)
 		defer g.inflight.Add(-1)
 		g.notePeak(n)
+		if userTransfer(r) {
+			g.userXfer.Add(1)
+			g.userLast.Store(time.Now().Unix())
+			defer func() {
+				g.userXfer.Add(-1)
+				g.userLast.Store(time.Now().Unix())
+			}()
+		}
 
 		if !longRequest(r) && !rawConn(r) {
 			t := time.NewTimer(shortWait)
