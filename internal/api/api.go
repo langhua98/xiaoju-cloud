@@ -58,6 +58,7 @@ type Server struct {
 	started time.Time
 
 	videoRelay *relayState // 视频中转（见 relay_upstream.go）；nil = 没配置
+	load       *loadGuard  // 短请求排队、出错按接口汇总（见 overload.go）
 }
 
 type Options struct {
@@ -112,6 +113,7 @@ func New(svc *service.Service, opt Options) *Server {
 		gdrive:     opt.GDrive, publicURL: strings.TrimRight(opt.PublicURL, "/"),
 		started:    time.Now(),
 		videoRelay: newRelayState(opt.RelayURL, opt.Token),
+		load:       newLoadGuard(),
 	}
 	if svc != nil {
 		svc.SetOnUploaded(s.packageUploaded)
@@ -240,7 +242,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /u/{token}/{name...}", s.limited(s.dropLimit, s.tracked(agentLane(s.dropPut))))
 	mux.HandleFunc("OPTIONS /u/{token}", s.dropPreflight)
 	mux.HandleFunc("OPTIONS /u/{token}/{name...}", s.dropPreflight)
-	return mux
+	return s.guard(mux)
 }
 
 // cors 处理跨域请求；预检请求（OPTIONS）不带认证头，必须在 auth 之前直接放行。
@@ -661,6 +663,9 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 	case errors.Is(err, service.ErrFolderPurge), errors.Is(err, meta.ErrNotFolder), errors.Is(err, meta.ErrMoveIntoSelf),
 		errors.Is(err, service.ErrEmptyUpload), errors.Is(err, service.ErrBodyTooLong):
 		writeError(w, http.StatusBadRequest, err.Error())
+	case clientGone(err):
+		// 客户端已经走了：不算服务端出错，guard 每分钟按接口汇总（见 overload.go）
+		writeError(w, http.StatusInternalServerError, "request canceled")
 	default:
 		s.log.Error("request failed", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
