@@ -227,21 +227,31 @@ final class Cloud: ObservableObject {
     // 下载原文件到临时目录（保留文件名，存到「照片」「文件」时按扩展名认格式），边下边报进度 0…1，
     // 下到的字节同时记进网速表（「备份」页的下载卡片），取消了的也算。
     // 网络断了（切网络、服务端重启）就从断开的地方接着下（服务端支持 Range）；连续 5 次一点都没下到才算失败。
+    // 视频、照片有中转地址（stream）时先走中转：机房直接从 Telegram 取，不占家里电脑只有几 Mbps 的上传带宽。
+    // 中转一个字节都没下到就失败（中转出问题、HTTP 报错）时，换回家里电脑的地址从头下。
     func download(_ item: CloudItem, progress: @escaping @MainActor (Double) -> Void = { _ in }) async throws -> URL {
         let link = try await self.link(for: item)
-        guard let url = absolute(link.url) else { throw CloudError.server("下载地址不对") }
+        guard let direct = absolute(link.url) else { throw CloudError.server("下载地址不对") }
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let dest = dir.appendingPathComponent(item.name)
-        let box = DownloadBox()
+        var box = DownloadBox()
+        var url = absolute(link.stream) ?? direct
         var resume: Data?
         var stalls = 0
         while true {
             do {
                 return try await downloadOnce(url: url, resume: resume, to: dest, box: box, progress: progress)
             } catch {
-                guard !Task.isCancelled,
-                      let data = (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data else { throw error }
+                if Task.isCancelled { throw error }
+                if url != direct && box.received == 0 {
+                    url = direct // 中转不行：换回家里电脑
+                    box = DownloadBox()
+                    resume = nil
+                    stalls = 0
+                    continue
+                }
+                guard let data = (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data else { throw error }
                 if box.moved { stalls = 0 } else { stalls += 1 }
                 guard stalls < 5 else { throw error }
                 resume = data
@@ -507,6 +517,9 @@ private final class DownloadBox: @unchecked Sendable {
 
     // 这一次（接着下的那次）有没有下到新数据：断线重试时判断是不是卡死了
     var moved: Bool { lock.withLock { progressed } }
+
+    // 一共收到了多少字节（含接着下的）：中转一点都没下到时换回家里电脑
+    var received: Int64 { lock.withLock { counted } }
 
     func startAttempt() { lock.withLock { attemptLast = -1; progressed = false } }
 
