@@ -67,6 +67,7 @@ type Options struct {
 	Log        *slog.Logger
 	Client     *http.Client     // 测试用；nil 用默认
 	Thumbs     *thumb.Generator // 照片大图（/rp/）用；nil 时不做大图
+	TempDir    string           // 手机加密上传（/ru/）收分块用的临时目录；空 = 不收上传
 }
 
 type Server struct {
@@ -78,6 +79,9 @@ type Server struct {
 	cache map[string]cached
 
 	previews *previewCache
+	uploads  chan struct{} // 同时写几块（见 upload.go）
+	upMu     sync.Mutex
+	pending  map[string]*pending // 正在收的半块，键是 "文件ID/块号"
 }
 
 type cached struct {
@@ -91,24 +95,30 @@ func New(opt Options) *Server {
 	if c == nil {
 		c = &http.Client{Timeout: 30 * time.Second}
 	}
-	return &Server{opt: opt, key: Key(opt.AdminToken), client: c, cache: map[string]cached{}, previews: newPreviewCache()}
+	return &Server{opt: opt, key: Key(opt.AdminToken), client: c, cache: map[string]cached{}, previews: newPreviewCache(), uploads: make(chan struct{}, uploadSlots), pending: map[string]*pending{}}
 }
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		// 家里电脑每 5 分钟来问一次；"previews" 表示这个中转能做照片大图（/rp/），电脑看到才把大图链接指到这里
+		// 家里电脑每 5 分钟来问一次；"previews" 表示这个中转能做照片大图（/rp/），"uploads" 表示能收手机加密好的分块（/ru/），
+		// 电脑看到了才用
+		out := "ok"
 		if s.opt.Thumbs != nil && len(s.opt.Thumbs.Tools()) > 0 {
-			w.Write([]byte("ok previews"))
-			return
+			out += " previews"
 		}
-		w.Write([]byte("ok"))
+		if s.opt.TempDir != "" {
+			out += " uploads"
+		}
+		w.Write([]byte(out))
 	})
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("xiaoju-cloud video relay (read-only)\n"))
 	})
 	mux.HandleFunc("GET /rl/{id}", s.serve)
 	mux.HandleFunc("GET /rp/{id}", s.preview)
+	mux.HandleFunc("PUT /ru/{id}/{part}", s.upload)
+	mux.HandleFunc("GET /ru/{id}/{part}", s.uploadStatus)
 	return mux
 }
 

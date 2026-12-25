@@ -357,6 +357,13 @@ make test-integration   # 含 PostgreSQL 集成测试（需要 make db）
 `preview` 换成中转的完整地址，否则照旧是家里电脑的 `/pv/`。网页看大图时还会用 `link?prefetch=1` 提前取左右各两张的大图
 （开了格子口令时服务端回 409 `no_prefetch`，不提前取，也不算“看了几张”）。
 
+手机加密上传也能走中转（只在打开 App、夜里充电备份时；锁屏后的后台上传扩展照旧直接传回家里）：手机先给文件生成一把密钥，
+`POST /api/sealed/start`（要登录，头部和 `/api/ingest` 一样，体 `{"size","sha256","key"}`）→ 传过的回 `skipped`，否则回
+`{"id","part_size","relay","query"}`；手机按 `part_size` 切块、每块用自己的随机 IV 做 AES-256-CTR 加密，`PUT <relay>/{块号}?<query>&offset=`
+把密文断点续传给中转（`internal/relay/upload.go`），中转收齐一块就写进 Telegram 主频道、回一张签名收据；全部传完
+`POST /api/sealed/{id}/finish` `{"parts":[{"iv","receipt"}]}` 记账。中转只见过密文，家里电脑只经手几百字节的密钥和收据，
+备份频道之后由备份同步在 Telegram 里转发。新版中转的 `/healthz` 带 `uploads` 时才开放，否则回 503 `relay_unavailable`，手机走老路。
+
 直播中转：中转上另有 `GET /live?room&role&exp&sig`，和 `/api/agent/v1/stream` 是同一个直播通道（只在中转内存里转）。
 中转不认 agent 令牌，由电脑发 5 分钟有效的通行证：`GET /api/agent/v1/stream/relay?room=&role=pub|sub`
 （pub 要 upload、sub 要 read）→ `{"url":"wss://<中转>/live?…"}`；没配中转或中转不在线时回 404 `relay_unavailable`。
