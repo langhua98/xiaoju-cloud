@@ -26,6 +26,7 @@ type relayState struct {
 	key      string
 	ok       atomic.Bool
 	previews atomic.Bool // 中转能做照片大图（/rp/，新版中转的 /healthz 回 "ok previews"）
+	uploads  atomic.Bool // 中转能收手机加密好的分块（/ru/，见 sealed.go）
 }
 
 func newRelayState(url, token string) *relayState {
@@ -48,14 +49,16 @@ func (s *Server) RunRelayCheck(ctx context.Context, every time.Duration) {
 		if err != nil {
 			return
 		}
-		ok, previews := false, false
+		ok, previews, uploads := false, false, false
 		if resp, err := client.Do(req); err == nil {
 			ok = resp.StatusCode == http.StatusOK
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
 			previews = ok && strings.Contains(string(body), "previews")
+			uploads = ok && strings.Contains(string(body), "uploads")
 			resp.Body.Close()
 		}
 		r.previews.Store(previews)
+		r.uploads.Store(uploads)
 		if ok != r.ok.Swap(ok) && s.log != nil {
 			s.log.Info("video relay", "url", r.url, "online", ok)
 		}

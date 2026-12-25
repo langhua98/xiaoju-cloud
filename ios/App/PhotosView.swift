@@ -802,6 +802,15 @@ struct MediaViewer: View {
             }
         }
         .onAppear { current = start.id }
+        // 停下来看一张时，提前把左右各一张照片的大图取好：滑过去马上是清楚的，不用再等
+        .task(id: current) {
+            guard let i = items.firstIndex(where: { $0.id == current }) else { return }
+            try? await Task.sleep(for: .milliseconds(400))
+            if Task.isCancelled { return }
+            for j in [i + 1, i - 1] where items.indices.contains(j) {
+                ViewerCache.shared.prefetch(items[j])
+            }
+        }
         // 停在一张上才去问它的标签，快速滑过的不问
         .task(id: current) {
             guard !current.isEmpty, infos[current] == nil, let item else { return }
@@ -857,6 +866,10 @@ struct MediaPage: View {
                                 .allowsHitTesting(false) // 不挡住播放器的按钮
                         }
                     }
+            } else if let image = ViewerCache.shared.image(item.id) {
+                Image(uiImage: image).resizable().scaledToFit()
+                    .scaleEffect(zoom)
+                    .gesture(MagnifyGesture().onChanged { zoom = max(1, $0.magnification) }.onEnded { _ in withAnimation { zoom = 1 } })
             } else if let link, let url = Cloud.shared.absolute(link.preview ?? link.url) {
                 AsyncImage(url: url) { phase in
                     if let image = phase.image {
@@ -879,6 +892,11 @@ struct MediaPage: View {
         .task(id: active) {
             guard active, link == nil else {
                 if !active { player?.pause() }
+                return
+            }
+            // 提前取好的：直接用（大图已经在内存里了）
+            if !item.isVideo, ViewerCache.shared.image(item.id) != nil, let l = ViewerCache.shared.link(item.id) {
+                link = l
                 return
             }
             do {
@@ -1049,6 +1067,50 @@ enum MediaSaver {
         try await PHPhotoLibrary.shared().performChanges {
             let req = PHAssetCreationRequest.forAsset()
             req.addResource(with: item.isVideo ? .video : .photo, fileURL: file, options: nil)
+        }
+    }
+}
+
+// 看大图时提前取好的左右两张照片（地址和大图）。只留最近 12 张，内存紧张时系统会自己清掉。
+// 视频不提前取（太大，也不会马上播）。开了格子口令时服务端不给提前取，照旧滑到了再取。
+@MainActor
+final class ViewerCache {
+    static let shared = ViewerCache()
+
+    private var links: [String: FileLink] = [:]
+    private var order: [String] = []
+    private let images: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 12
+        return c
+    }()
+    private var busy: Set<String> = []
+    private var refused = Date.distantPast // 服务端说不给提前取（格子口令）：10 分钟内不再问
+
+    func image(_ id: String) -> UIImage? { images.object(forKey: id as NSString) }
+    func link(_ id: String) -> FileLink? { links[id] }
+
+    func prefetch(_ item: CloudItem) {
+        guard !item.isVideo, !item.isFolder, image(item.id) == nil, !busy.contains(item.id),
+              Date().timeIntervalSince(refused) > 600 else { return }
+        busy.insert(item.id)
+        Task {
+            defer { busy.remove(item.id) }
+            do {
+                let l = try await Cloud.shared.prefetchLink(for: item)
+                guard let url = Cloud.shared.absolute(l.preview ?? l.url) else { return }
+                let (data, resp) = try await URLSession.shared.data(from: url)
+                guard (resp as? HTTPURLResponse)?.statusCode == 200,
+                      let img = await Task.detached(priority: .utility, operation: { UIImage(data: data)?.preparingForDisplay() }).value
+                else { return }
+                NetMeter.shared.received(Int64(data.count))
+                images.setObject(img, forKey: item.id as NSString)
+                links[item.id] = l
+                order.append(item.id)
+                if order.count > 24 { links[order.removeFirst()] = nil }
+            } catch CloudError.api(let code, _) where code == "no_prefetch" {
+                refused = Date()
+            } catch {}
         }
     }
 }

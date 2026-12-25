@@ -215,6 +215,11 @@ final class Cloud: ObservableObject {
         }
     }
 
+    // 提前取左右两张的地址（?prefetch=1）：开了格子口令时服务端回 409 no_prefetch，不提前取，也不弹格子题
+    func prefetchLink(for item: CloudItem) async throws -> FileLink {
+        try await post("/api/files/\(item.id)/link?prefetch=1", json: [:], as: FileLink.self)
+    }
+
     func trash(_ item: CloudItem) async throws {
         try await send("DELETE", "/api/files/\(item.id)")
     }
